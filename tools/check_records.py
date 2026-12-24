@@ -348,6 +348,28 @@ def settle(state, next_action: str | None = None) -> None:
             return
 
 
+def stacks_after(state) -> list[int]:
+    """
+    Everyone's chips at the end, by PokerKit's count, but with a split pot's odd chips shared out by
+    the usual rule (ours): one each, from the dealer's left. PokerKit gives them all to the first
+    winner there, which only shows when a pot split three ways or more leaves two or more.
+    """
+    from pokerkit import ChipsPushing
+
+    stacks = list(state.stacks)
+    for op in state.operations:
+        if not isinstance(op, ChipsPushing):
+            continue
+        # (players are numbered from the dealer's left)
+        winners = [i for i, amount in enumerate(op.amounts) if amount]
+        if len(winners) < 3:
+            continue
+        share, odd = divmod(sum(op.amounts), len(winners))
+        for k, i in enumerate(winners):
+            stacks[i] += share + (k < odd) - op.amounts[i]
+    return stacks
+
+
 def check_poker(folder: str) -> dict:
     from pokerkit.notation import HandHistory, parse_action
 
@@ -395,8 +417,9 @@ def check_poker(folder: str) -> dict:
             if state.status:
                 fail(where, "PokerKit thinks the hand isn't over")
                 continue
-            if list(state.stacks) != list(hh.finishing_stacks):
-                fail(where, f"chips at the end: ours {list(hh.finishing_stacks)}, PokerKit's {list(state.stacks)}")
+            theirs = stacks_after(state)
+            if theirs != list(hh.finishing_stacks):
+                fail(where, f"chips at the end: ours {list(hh.finishing_stacks)}, PokerKit's {theirs}")
     result: dict = {"hands_checked": hands, "short_big_blind_hands_skipped": short_blinds}
     summary = f"{folder}/holdem-hu.json"
     if os.path.exists(summary):

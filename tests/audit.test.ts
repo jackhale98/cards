@@ -93,6 +93,27 @@ describe('poker (pagat)', () => {
     expect(s.players[bb].chips).toBe(103);
     expect(s.players[btn].chips).toBe(102);
   });
+
+  it('two odd chips of a pot split three ways go one each to the two winners nearest the dealer’s left', () => {
+    const holdem = GAMES.holdem;
+    const s = holdem.setup([{ name: 'A' }, { name: 'B' }, { name: 'C' }, { name: 'D' }], 1, { stack: 100, bigBlind: 10 }) as GameState<HoldemData>;
+    const btn = s.data.button;
+    const [sb, bb, first] = [1, 2, 3].map((k) => (btn + k) % 4);
+    // (a royal flush on the board: everyone still in plays it)
+    const hole: Record<number, string[]> = { [btn]: ['2C', '3D'], [sb]: ['4C', '7D'], [bb]: ['2D', '3C'], [first]: ['2H', '3H'] };
+    for (const seat of [0, 1, 2, 3]) s.zones[`hand:${seat}`].cards = hole[seat].map((id) => ({ id }));
+    const order = ['4H', 'AS', 'KS', 'QS', '5H', 'JS', '6H', 'TS'];
+    const used = [...order, ...Object.values(hole).flat()];
+    s.zones.deck.cards = [...buildDeck().filter((c) => !used.includes(c)), ...order.reverse()].map((id) => ({ id }));
+    const act = (type: string) => holdem.apply(s, s.turn!, { type });
+    act('call');
+    act('call'); // the button
+    act('fold'); // the small blind leaves 5: a pot of 35
+    for (let i = 0; i < 10; i++) act('check'); // the big blind, then three streets of three
+    expect(s.phase).toBe('handOver');
+    // 35 between three: 12, 12 and 11 (pagat's own example)
+    expect([sb, bb, first, btn].map((seat) => s.players[seat].chips)).toEqual([95, 102, 102, 101]);
+  });
 });
 
 describe('spades (pagat)', () => {
