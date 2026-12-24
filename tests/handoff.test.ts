@@ -242,6 +242,30 @@ describe('host handoff', () => {
     vi.useRealTimers();
   });
 
+  it('the end of a hand is backed up at once: a host gone the next moment doesn’t have it played again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const bus = new Bus();
+    const ht = new MemTransport(bus, 'host-peer');
+    const key = newBackupKey();
+    const host = new Host(ht, 'HANDS', { cid: 'h', name: 'Hana', avatar: look }, undefined, { backupKey: key, still: true, seed: 7 });
+    bus.join(ht);
+    const t = new MemTransport(bus, 'a-peer');
+    const ann = new Client(t, 'a', 'Ann', look, false, 'ann-key');
+    bus.join(t);
+    host.setGame('gin-rummy');
+    host.start();
+    for (let i = 0; i < 400 && host.state!.phase !== 'handOver'; i++) host.step();
+    expect(host.state!.phase).toBe('handOver');
+    // (sealed in real time, the clock here held still: nothing that waits a second is sent)
+    await vi.advanceTimersByTimeAsync(1);
+    const end = performance.now() + 300;
+    while (performance.now() < end) await new Promise((r) => setImmediate(r));
+    expect((await open<HostSnapshot>(ann.backup!.blob, key)).state?.phase).toBe('handOver');
+    host.close();
+    ann.close();
+    vi.useRealTimers();
+  });
+
   it('a takeover in the middle of the bidding carries on, and a bot can bid for the host that dropped', () => {
     vi.useFakeTimers();
     const bus = new Bus();

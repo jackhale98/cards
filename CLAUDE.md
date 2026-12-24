@@ -139,14 +139,18 @@ docs/SCALE.md          how big a tournament runs well, measured (pnpm load), and
   table only if it's signed with its own secret, and a table's host is given only its own table's seat
   keys. A standby director holds the tournament sealed, as players hold a table's backups: the key
   is with the relay until the director has gone; likewise the director holds each player-hosted
-  table's backup, sealed, until that table's host has gone quiet. Every network path is in
-  `tests/eventNet.test.ts`, `tests/eventTakeover.test.ts` and `tests/eventRobust.test.ts`.
+  table's backup, sealed, until that table's host has gone quiet (and keeps it in its save: a
+  director back from a reload can still take the table over). Every network path is in
+  `tests/eventNet.test.ts`, `tests/eventTakeover.test.ts`, `tests/eventRobust.test.ts` and
+  `tests/eventTableHandoff.test.ts`.
 - **Any message can be lost, and a socket can be dead while it looks open** (a phone changing
   networks). A player's move carries a number and is sent again until the host acknowledges it
   (`ack`; `act` with a number already seen is acknowledged, not made again). A new message that must
   arrive needs its own way to be sent again: the host's `ping` says which view a player should have,
   tournament moves are repeated until followed. Leaving is said, never guessed: `bye` (a player),
-  `leaving` (the host, perhaps naming who takes over, with `release` to the relay), `removed`.
+  `leaving` (the host, perhaps naming who takes over, with `release` to the relay), `removed`; a
+  tournament table's host also tells its director (`evLeaving`): knocked out, it hands the table to
+  someone still in, or, with only bots left there, to the director (`App.passTableOn`).
   Tests: `tests/poorConnection.test.ts`, `tests/eventPoorConnection.test.ts` (messages dropped,
   sockets dead) and `e2e/poorConnection.spec.ts` (the same through the real relay).
 - **Rules load lazily.** UI and lobby code use `getGame(id)` (config and traits only). Only the

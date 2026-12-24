@@ -186,7 +186,7 @@ export class Desk implements RemoteDesk {
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
     const p = room.peers.get(peer) ?? { kind: 'new' as const };
     room.peers.set(peer, p);
-    if (p.kind === 'table' && p.table) p.table.heardAt = Date.now();
+    if (p.kind === 'table' && p.table && !p.table.left) p.table.heardAt = Date.now();
     const hello = msg.t === 'evJoin' || msg.t === 'evBack' || msg.t === 'evLink' || msg.t === 'evScreen' || msg.t === 'evStandby';
     if (hello) {
       if (msg.v !== EVENT_PROTOCOL)
@@ -261,7 +261,18 @@ export class Desk implements RemoteDesk {
         if (p.kind !== 'table' || !p.table || typeof msg.blob !== 'string' || msg.blob.length > MAX_COPY || !Number.isInteger(msg.v)) return;
         if (typeof msg.token !== 'string' || !msg.token || msg.token.length > 128) return;
         p.table.backup = { blob: msg.blob, v: msg.v, token: msg.token };
+        // (kept with the tournament: see DeskSaved)
+        return this.o.onChange?.();
+      case 'evLeaving': {
+        const t = p.kind === 'table' ? p.table : undefined;
+        if (!t || t.link?.peer !== peer || this.remotes.get(t.table) !== t) return;
+        t.left = true;
+        if (msg.handed === true) return;
+        // (nobody there to host it: we do, now; and if the relay won't have it yet, soon)
+        t.heardAt = t.placedAt = 0;
+        if (!t.adopting) void this.adopt(t);
         return;
+      }
     }
   }
 
@@ -308,7 +319,7 @@ export class Desk implements RemoteDesk {
     }
     p.kind = 'table';
     p.table = t;
-    t.attach((m) => this.send(room, peer, m), peer);
+    t.attach((m) => this.send(room, peer, m), peer, p.cid!);
     this.watchTables();
     this.send(room, peer, { t: 'evWelcome', you: personalView(this.event, p.cid!) });
   }
@@ -347,7 +358,13 @@ export class Desk implements RemoteDesk {
     const link = this.o.director().link(t.table);
     const round = t.carried ?? r.n;
     if (!link?.room || link.round !== round) return null;
-    return signMove(secret, { event: this.o.code, round, table: t.table, room: link.room, host: link instanceof RemoteTable && link.hostCid === cid });
+    return signMove(secret, {
+      event: this.o.code,
+      round,
+      table: t.table,
+      room: link.room,
+      host: link instanceof RemoteTable && link.hostCid === cid && !link.left,
+    });
   }
 
   // ---- the event ----------------------------------------------------------------------------
@@ -375,6 +392,8 @@ export class Desk implements RemoteDesk {
     this.remotes.set(t.table, r);
     // (back before its host had ever linked up: it still has a while to, before another player is asked)
     if (r.room && !r.linkedUp) this.awaitHost(r);
+    // (…or its host may never be back: the table's taken over from the backup we kept)
+    if (r.linkedUp) this.watchTables();
     return r;
   }
 
@@ -549,6 +568,14 @@ export class Desk implements RemoteDesk {
     for (const cid of members) {
       const secret = this.o.registry.secretOf(cid);
       if (secret) this.deliver(cid, signMove(secret, { event: this.o.code, round: n, table: 0, room: this.o.code, host: false }));
+    }
+  }
+
+  /** …and these are in it again after all (see DirectorOptions.onBack): to their table. */
+  back(members: string[]) {
+    for (const cid of members) {
+      const move = this.moveFor(cid);
+      if (move) this.deliver(cid, move);
     }
   }
 
@@ -775,13 +802,29 @@ export class Desk implements RemoteDesk {
     );
   }
 
-  saved(): DeskSaved {
+  /**
+   * For the director's save: with each table's latest backup, sealed, so that a table whose host is
+   * gone by the time the director's back can still be taken over. A standby's copy (`standby`)
+   * goes over the network every few seconds, so it has only those whose host isn't linked up now:
+   * the rest send a standby that takes over their latest.
+   */
+  saved(standby = false): DeskSaved {
     return {
       rooms: [...this.rooms.keys()],
       tables: Object.fromEntries(
         [...this.remotes]
           .filter(([, t]) => t.room && t.hostCid)
-          .map(([n, t]) => [n, { round: t.round, room: t.room!, hostCid: t.hostCid!, tried: [...t.tried], linkedUp: t.linkedUp }]),
+          .map(([n, t]) => [
+            n,
+            {
+              round: t.round,
+              room: t.room!,
+              hostCid: t.hostCid!,
+              tried: [...t.tried],
+              linkedUp: t.linkedUp,
+              ...(t.backup && !(standby && t.link) ? { backup: t.backup } : {}),
+            },
+          ]),
       ),
       show: this.show,
     };

@@ -25,6 +25,8 @@ export interface TableLink {
   compare(others: OtherResult[]): void;
   /** News from the table (each hand, the game's end, a hold reached). */
   onNews: (news: TableNews) => void;
+  /** On a player's phone: its host has linked up (or again, or another has: from a backup, perhaps, made before the last change to it). */
+  onLinked?: () => void;
   /** The table as a screen shows it (null: not to hand here). */
   view(): View | null;
   /** How far it's got, for its tile (null: not heard yet). */

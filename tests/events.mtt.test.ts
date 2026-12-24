@@ -35,7 +35,7 @@ const sizes = (e: EventState) => r(e).tables.map((t) => t.seats.filter((s) => e.
 function hand(e: EventState, table: number, after: (chips: number[]) => number[]) {
   const t = r(e).tables.find((x) => x.table === table)!;
   const before = t.seats.map((s) => e.mtt!.chips[s.entrant!]);
-  return mttHand(e, r(e).n, table, { stacks: after(before), before, button: 0, hand: 1 });
+  return mttHand(e, r(e).n, table, { stacks: after(before), before, button: 0, hand: 1 }).out;
 }
 /** Knock out these seats at a table: their chips to the first player left there. */
 const knockOut = (e: EventState, table: number, seats: number[]) =>
@@ -98,7 +98,7 @@ describe('multi-table poker', () => {
     const t = r(e).tables[0];
     const ids = t.seats.map((s) => s.entrant!);
     // seat 1 started the hand with 300, seat 2 with 1700: both lose everything to seat 0
-    const out = mttHand(e, 1, 1, { stacks: [3000, 0, 0, 1000, 1000, 1000], before: [1000, 300, 1700, 1000, 1000, 1000], button: 0, hand: 4 });
+    const { out } = mttHand(e, 1, 1, { stacks: [3000, 0, 0, 1000, 1000, 1000], before: [1000, 300, 1700, 1000, 1000, 1000], button: 0, hand: 4 });
     expect(out).toEqual([ids[1], ids[2]]);
     const rows = standings(e);
     expect(rows[0]).toMatchObject({ entrant: ids[0], points: 3000, rank: 1, alive: true });
@@ -106,6 +106,18 @@ describe('multi-table poker', () => {
       [ids[2], 5, false],
       [ids[1], 6, false],
     ]);
+  });
+
+  it('a hand played again, from a backup made before it: whoever it had knocked out may be back in, and is out once if they go again', () => {
+    const e = event(6, 6);
+    const ids = r(e).tables[0].seats.map((s) => s.entrant!);
+    const play = (stacks: number[]) => mttHand(e, 1, 1, { stacks, before: [1000, 1000, 1000, 1000, 1000, 1000], button: 0, hand: 4 });
+    expect(play([3000, 0, 0, 1000, 1000, 1000])).toEqual({ out: [ids[1], ids[2]], back: [] });
+    expect(play([2000, 1000, 0, 1000, 1000, 1000])).toEqual({ out: [], back: [ids[1]] });
+    expect(standings(e).find((x) => x.entrant === ids[1])).toMatchObject({ alive: true, points: 1000 });
+    expect(play([3000, 0, 0, 1000, 1000, 1000])).toEqual({ out: [ids[1]], back: [] });
+    expect(e.mtt!.out).toEqual([ids[2], ids[1]]);
+    expect(standings(e)).toHaveLength(6);
   });
 
   it('tables differing by two are evened: a player moves from the biggest to the smallest; the others carry on', () => {

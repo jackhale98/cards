@@ -38,6 +38,8 @@ export interface EventHooks {
   inUse(cid: string): Promise<boolean>;
   /** Go to a table: host it (`host`), or join it holding this seat key. */
   sit(move: SignedMove, key: string): void;
+  /** The table this phone hosts goes on without it, if its game does: at another player's phone, or the director's. */
+  passTableOn(): Promise<void>;
   brain(): Brain;
   /** Development builds: tables held still, stepped by hand (`?still`). */
   readonly still: boolean;
@@ -249,9 +251,15 @@ export class Events {
       this.link?.setQuiet(true);
       this.app.sit(m, seatKeyFor(e.secret, m.event, m.round, m.table));
     };
-    // (this phone hosts a table: the moves it's passing on to its players get away before it closes)
-    if (this.uplink) setTimeout(go, HOST_LEAVES_AFTER_MS);
-    else go();
+    if (!this.uplink) return go();
+    // (this phone hosts a table: the moves it's passing on to its players get away before it closes.
+    // Knocked out of a game that goes on, it hands the table on first)
+    setTimeout(async () => {
+      // (sent somewhere else since: that move is on its way)
+      if (this.entry(m.event)?.move?.sig !== m.sig) return;
+      if (m.table === 0) await this.app.passTableOn();
+      go();
+    }, HOST_LEAVES_AFTER_MS);
   }
 
   /** This device hosts a tournament's table: its link to the director (null: not this tab's tournament). */
@@ -267,6 +275,10 @@ export class Events {
     up.onRefused = (why) => why && this.app.say(why);
     this.uplink = up;
     return up;
+  }
+  /** The table we host goes on without us: the director hears who hosts it next (`handed`: someone there; else it does). */
+  leavingTable(handed: boolean) {
+    this.uplink?.leaving(handed);
   }
   closeUplink() {
     this.uplink?.close();
@@ -378,6 +390,7 @@ export class Events {
         this.backupSoon(true);
       },
       onOut: (m) => ref.desk?.out(m),
+      onBack: (m) => ref.desk?.back(m),
       restore: save?.director,
     });
     const desk = (ref.desk = new Desk({
@@ -648,8 +661,8 @@ export class Events {
     write(directorKey(d.code), this.saveOf(d));
     this.backupSoon();
   }
-  private saveOf(d: NonNullable<typeof this.dir>): DirectorSave {
-    return directorSave({ code: d.code, hostKey: d.hostKey, registry: d.registry, director: d.director, desk: d.desk, backup: d.backup });
+  private saveOf(d: NonNullable<typeof this.dir>, standby = false): DirectorSave {
+    return directorSave({ code: d.code, hostKey: d.hostKey, registry: d.registry, director: d.director, desk: d.desk, backup: d.backup, standby });
   }
 
   // ---- a standby director ---------------------------------------------------------------------
@@ -663,7 +676,7 @@ export class Events {
     this.backupTimer = setTimeout(() => {
       this.backupTimer = null;
       if (this.dir !== d) return;
-      void sealSave(this.saveOf(d))
+      void sealSave(this.saveOf(d, true))
         .then((blob) => {
           if (this.dir !== d) return;
           this.tooBig = !d.desk.sendBackup(blob);

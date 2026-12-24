@@ -57,8 +57,9 @@ the middle of the table. It needs no accounts or app store, and there's no serve
   laptop). Players join with a six-letter code, sign up, and are moved to their table each round. Formats:
   Swiss, round robin, knockout, **duplicate bridge** as pairs (matchpoints) or teams (IMPs), and
   **multi-table Hold'em / Omaha** (chips and knockouts, tables kept even and broken up, a blind clock).
-  Each table is hosted on one of its players' phones (if it goes quiet, the director takes over that
-  table) or on the director's device. A TV or tablet can show the standings as an event board, a second
+  Each table is hosted on one of its players' phones (if that player is knocked out, someone still in
+  hosts it next; if the phone goes quiet, the director takes over that table) or on the director's
+  device. A TV or tablet can show the standings as an event board, a second
   device can be a **standby director** that takes over if the first stops, and the results save as a file
   (duplicate: a PBN of every table's boards). A laptop directs 64 tables; the measurements are in
   [docs/SCALE.md](docs/SCALE.md).

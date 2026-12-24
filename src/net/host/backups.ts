@@ -4,7 +4,7 @@ import type { Lobby } from '../protocol';
 import type { HostEvent } from './event';
 import type { HostSnapshot } from '../host';
 import type { Transport } from '../transport';
-import { BACKUP_EVERY_MS, BACKUP_HOLDERS, BACKUP_SOON_MS } from './limits';
+import { BACKUP_EVERY_MS, BACKUP_HOLDERS, BACKUP_SOON_MS, END_PHASES } from './limits';
 
 /** What a backup is made of and sent over: the host's table, as it is now. */
 export interface BackupTable {
@@ -26,8 +26,9 @@ export interface BackupTable {
 /**
  * Host handoff: two players hold a sealed backup of the table (one is enough to take over; two in
  * case one has gone too), sealed with a key only the relay holds. Sent at once when a game begins or
- * ends (until then what they hold is the lobby, or the last game), when a trick or hand ends, when
- * someone new must hold one, and otherwise at most every BACKUP_EVERY_MS.
+ * ends (until then what they hold is the lobby, or the last game) and when a hand ends (its scores
+ * told: a tournament's director counts them, and mustn't see it played again), soon after a trick
+ * ends or when someone new must hold one, and otherwise at most every BACKUP_EVERY_MS.
  */
 export class Backups {
   /** The key backups are sealed with (held by the relay), and the token that lets a holder take over. */
@@ -69,21 +70,21 @@ export class Backups {
   }
 
   /**
-   * Queue a backup: at once when a game begins or ends, soon after a trick or a hand ends, or when
-   * someone new must hold one (a holder has gone); otherwise within BACKUP_EVERY_MS of the last.
+   * Queue a backup: at once when a game begins or ends or a hand ends, soon after a trick ends, or
+   * when someone new must hold one (a holder has gone); otherwise within BACKUP_EVERY_MS of the last.
    */
   queue() {
     if (!this.t.transport || !this.key) return;
     const s = this.t.state;
     const trick = s?.zones.trick?.cards.length ?? 0;
     const ended = !!s && (s.phase !== this.seenPhase || (this.seenTrick > 0 && trick === 0));
-    const begun = !!s !== this.seenGame;
+    const now = Date.now();
+    const atOnce = !!s !== this.seenGame || (!!s && s.phase !== this.seenPhase && END_PHASES.has(s.phase));
     this.seenGame = !!s;
     this.seenPhase = s?.phase;
     this.seenTrick = trick;
     const newHolder = this.chosen().some(([cid, peer]) => this.holders.get(cid) !== peer);
-    const now = Date.now();
-    const due = begun ? now : ended || newHolder ? now + BACKUP_SOON_MS : Math.max(now, this.at + BACKUP_EVERY_MS);
+    const due = atOnce ? now : ended || newHolder ? now + BACKUP_SOON_MS : Math.max(now, this.at + BACKUP_EVERY_MS);
     if (this.timer) {
       if (this.due <= due) return;
       clearTimeout(this.timer);
@@ -108,13 +109,20 @@ export class Backups {
     return order.slice(0, BACKUP_HOLDERS).map((cid) => [cid, reach.get(cid)!]);
   }
 
-  /** A fresh backup for one player, now: the host is leaving, and they carry on from it. False: none can be made, or they've gone. */
-  async handTo(cid: string): Promise<boolean> {
+  /**
+   * A fresh backup for one player, now: the host is leaving, and they carry on from it. A
+   * tournament's director has it too (should they not manage), and carries on from it if there's
+   * no such player (`cid` null). False: none can be made, or they've gone.
+   */
+  async handTo(cid: string | null): Promise<boolean> {
     if (!this.key || !this.t.transport) return false;
+    const v = this.t.v;
     const blob = await seal(this.t.snap, this.key);
+    if (this.token) this.away?.(blob, v, this.token);
+    if (cid === null) return !!this.token && !!this.away;
     const peer = [...this.t.peers].find(([p, c]) => c === cid && !this.t.displays.has(p))?.[0];
     if (!peer) return false;
-    this.t.transport.send({ t: 'backup', blob, v: this.t.v, token: this.token }, peer);
+    this.t.transport.send({ t: 'backup', blob, v, token: this.token }, peer);
     return true;
   }
 

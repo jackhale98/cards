@@ -41,6 +41,81 @@ test('through the relay: each phone’s table is seated and dealt, its host link
   await expect(director.getByText('Setting up…')).toHaveCount(0, { timeout: 20_000 });
 });
 
+/**
+ * Multi-table poker with its tables on the players' phones, stepped from a seed: the phone hosting
+ * the table is knocked out, and hands it to the other player's phone on its way to the event.
+ */
+test('through the relay: a poker host is knocked out, and the other player’s phone hosts the table from there', async ({ context }) => {
+  type Hooks = { __round?: () => number | null; __advance: (n: number) => number; __eventClock: (minutes: number) => void; __snapshot: () => string };
+  const at = `${URL}&seed=7&still`;
+  /** A few moves at the table this phone hosts, stopping if they knock it out (the next hand waits a few seconds: it's gone by then). */
+  const play = (p: Page) =>
+    p.evaluate(() => {
+      const w = window as unknown as Hooks;
+      const out = () => {
+        const { lobby, state } = JSON.parse(w.__snapshot()).snap;
+        const me = lobby.playing?.indexOf(lobby.seats.find((s: { host?: boolean }) => s.host)?.id) ?? -1;
+        return state?.phase === 'handOver' && state.players[me]?.chips === 0;
+      };
+      for (let i = 0; i < 6 && w.__round?.() && !out(); i++) w.__advance(1);
+    });
+  const hosts = (p: Page) => p.evaluate(() => !!(window as unknown as Hooks).__round?.());
+  const director = await context.newPage();
+  await director.setViewportSize({ width: 1280, height: 800 });
+  await director.goto(at);
+  await director.fill('input[aria-label="Your name"]', 'Dee');
+  await director.getByRole('button', { name: 'Run a tournament' }).click();
+  await director.getByLabel('Game', { exact: true }).selectOption('holdem');
+  await expect(director.getByText(/Directing · Texas Hold.em · Multi-table/)).toBeVisible({ timeout: 20_000 });
+  await director.getByRole('button', { name: 'Players’ phones' }).click();
+  const code = (await director.locator('.code').getAttribute('aria-label'))!.replace('Code ', '');
+  const phones: Page[] = [];
+  for (const name of ['Jack', 'Kim']) {
+    const p = await context.newPage();
+    await p.setViewportSize({ width: 852, height: 393 });
+    await p.goto(at);
+    await p.fill('input[aria-label="Your name"]', name);
+    await p.fill('input[aria-label="Table code"]', code);
+    await p.getByRole('button', { name: 'Sign me up' }).click();
+    await expect(p.getByText("You're in.")).toBeVisible({ timeout: 20_000 });
+    phones.push(p);
+  }
+  for (let i = 0; i < 2; i++) await director.getByRole('button', { name: 'Add a bot' }).click();
+  await director.getByRole('button', { name: 'Start the tournament' }).click();
+  for (const p of phones) await expect(p.locator('.table')).toBeVisible({ timeout: 40_000 });
+  await expect.poll(async () => (await Promise.all(phones.map(hosts))).filter(Boolean).length, { timeout: 20_000 }).toBe(1);
+  const host = (await hosts(phones[0])) ? phones[0] : phones[1];
+  const other = phones.find((p) => p !== host)!;
+
+  // the table played on, the blinds going up as it goes, until its host is out: their phone goes back to the event…
+  await expect
+    .poll(
+      async () => {
+        await director.evaluate(() => (window as unknown as Hooks).__eventClock(10));
+        await play(host);
+        return host.url();
+      },
+      { timeout: 90_000, intervals: [400] },
+    )
+    .toContain(`#/event/${code}`);
+  // …and the other's hosts the table, well before anyone would have noticed it had gone quiet (45 seconds)
+  await expect.poll(() => hosts(other), { timeout: 15_000 }).toBe(true);
+  await expect(director.getByText(/phone is off/)).toHaveCount(0);
+  await expect(host.getByText('Find my table')).toHaveCount(0);
+  // it plays on there, to the end of the tournament
+  await expect
+    .poll(
+      async () => {
+        await director.evaluate(() => (window as unknown as Hooks).__eventClock(10));
+        await play(other);
+        return director.getByText('Final standings').isVisible();
+      },
+      { timeout: 90_000, intervals: [400] },
+    )
+    .toBe(true);
+  await expect(director.getByLabel('Standings').locator('li:not(.head)').first().locator('.pts')).toHaveText('4000');
+});
+
 /** A phone (a browser of its own) at a table through the relay: hosting one, or joining `code`. */
 async function phone(browser: Browser, name: string, code?: string): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 852, height: 393 }, baseURL: test.info().project.use.baseURL });

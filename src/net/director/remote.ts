@@ -11,6 +11,15 @@ export interface SavedRemote {
   hostCid: string;
   tried: string[];
   linkedUp?: boolean;
+  /** Its latest backup, so a director back from a reload can still take the table over. */
+  backup?: TableBackup;
+}
+
+/** A table's backup from its host (sealed: the relay holds the key), and the token that takes it over. */
+export interface TableBackup {
+  blob: string;
+  v: number;
+  token: string;
 }
 
 /** How a remote table reaches the director's desk (see desk.ts). */
@@ -27,6 +36,7 @@ export interface RemoteDesk {
 export class RemoteTable implements TableLink {
   readonly table: number;
   onNews: (news: TableNews) => void = () => {};
+  onLinked: () => void = () => {};
   /** The table's room, and the player hosting it. */
   room: string | null = null;
   hostCid: string | null = null;
@@ -47,8 +57,10 @@ export class RemoteTable implements TableLink {
   linkedUp = false;
   /** When its host's link last said anything. */
   heardAt = 0;
-  /** Its latest backup, from its host (sealed: the relay holds the key), and the token that takes it over. */
-  backup: { blob: string; v: number; token: string } | null = null;
+  /** Its latest backup, from its host. */
+  backup: TableBackup | null = null;
+  /** Its host said it was leaving, and nobody has linked up as its host since. */
+  left = false;
   /** Being taken over by the director now; and not to be tried again before this time (see Desk.adopt). */
   adopting = false;
   tryAfter = 0;
@@ -61,7 +73,14 @@ export class RemoteTable implements TableLink {
     saved?: SavedRemote,
   ) {
     this.table = table;
-    if (saved) Object.assign(this, { room: saved.room, hostCid: saved.hostCid, tried: [...saved.tried], linkedUp: !!saved.linkedUp });
+    if (!saved) return;
+    this.room = saved.room;
+    this.hostCid = saved.hostCid;
+    this.tried = [...saved.tried];
+    this.linkedUp = !!saved.linkedUp;
+    this.backup = saved.backup ?? null;
+    // (its host has as long to link up again as any that goes quiet)
+    this.heardAt = Date.now();
   }
 
   /** The people who play here (bots aside). */
@@ -76,15 +95,18 @@ export class RemoteTable implements TableLink {
     this.desk.place(this);
   }
 
-  /** Its host's phone has linked up (or again, after a reload or a takeover). */
-  attach(send: (msg: EventOutMsg) => void, peer: string) {
+  /** Its host's phone has linked up (or again, after a reload; or another player's, after a takeover: `cid` hosts it now). */
+  attach(send: (msg: EventOutMsg) => void, peer: string, cid: string) {
     this.link = { send, peer };
+    this.hostCid = cid;
+    this.left = false;
     this.heardAt = Date.now();
     this.linkedUp = true;
     if (this.seating) this.send({ t: 'evSeat', table: this.seating });
     this.send({ t: 'evHold', on: this.held });
     if (this.featured) this.send({ t: 'evFeature', on: true });
     if (this.others.length) this.send({ t: 'evCompare', others: this.others });
+    this.onLinked();
   }
   detach(peer: string) {
     if (this.link?.peer === peer) this.link = null;

@@ -331,21 +331,32 @@ export class Host {
     if (!this.lobby.started) for (const s of this.lobby.seats) if (!s.bot && !s.host && !s.connected) this.holdSeat(s.id);
   }
 
-  /** Who could host this table if we left: someone here now (whoever holds the controls first, then in seat order). */
+  /**
+   * Who could host this table if we left: someone here now (whoever holds the controls first, then
+   * in seat order); at a tournament's, someone still in it (not a player just knocked out too).
+   */
   get heir(): LobbySeat | null {
-    if (this.event) return null;
-    const here = this.lobby.seats.filter((s) => !s.bot && !s.host && s.connected && this.conns.reaches(s.id));
+    const stacks = this.event && this.state ? this.module?.report?.(this.state).stacks : undefined;
+    const here = this.lobby.seats.filter((s) => !s.bot && !s.host && s.connected && this.conns.reaches(s.id) && (!stacks || stacks[this.gameSeat(s.id)] > 0));
     return here.find((s) => s.id === this.lobby.captain) ?? here[0] ?? null;
   }
 
-  /** Leave on purpose, the table carrying on at `cid`'s phone: their backup, and word to everyone. False: they can't be reached. */
-  async handOver(cid: string): Promise<boolean> {
+  /** A tournament's table with its game still going: it must be hosted by someone. */
+  get goesOn(): boolean {
+    return !!this.event && !this.event.over && !!this.state;
+  }
+
+  /**
+   * Leave on purpose, the table carrying on at `cid`'s phone: their backup, and word to everyone
+   * (null: at a tournament's director, from the backup it has). False: they can't be reached.
+   */
+  async handOver(cid: string | null): Promise<boolean> {
     this.bots.stop();
     if (!(await this.backups.handTo(cid))) {
       this.bots.pump();
       return false;
     }
-    this.tellAll({ t: 'leaving', to: cid });
+    if (cid !== null) this.tellAll({ t: 'leaving', to: cid });
     return true;
   }
 
@@ -464,10 +475,12 @@ export class Host {
   /**
    * May this connection sit in this seat? Never the host's own seat; otherwise with the seat's key,
    * or, for a seat with no key yet, if this connection is the one that took it (or nobody holds it:
-   * a table saved before seats had keys).
+   * a table saved before seats had keys). At a tournament's table, the key its director gave the
+   * seat always does: a phone that hosted the table held its seat with a key of its own.
    */
   private mayHold(peer: string, cid: string, seat: LobbySeat, key?: string): boolean {
     if (seat.host || seat.bot) return false;
+    if (key && this.event?.table.seats.some((m) => m && 'key' in m && m.id === cid && m.key === key)) return true;
     const known = this.keys[cid];
     if (known) return key === known;
     return this.peers.get(peer) === cid || ![...this.peers.values()].includes(cid);

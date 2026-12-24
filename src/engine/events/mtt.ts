@@ -82,13 +82,14 @@ function newTable(e: EventState, table: number, at: string[], button: number): T
 /**
  * A table's hand is over: everyone's chips there, and who was knocked out in it (returned, in the
  * order they finish: the smaller stack at the start of the hand first). A report for a table not in
- * this round, or of the wrong shape, changes nothing.
+ * this round, or of the wrong shape, changes nothing. (`back`: knocked out before, but with chips
+ * again. A table taken over from an older backup played that hand again, and they're still in.)
  */
-export function mttHand(e: EventState, round: number, table: number, report: TableReport): string[] {
+export function mttHand(e: EventState, round: number, table: number, report: TableReport): { out: string[]; back: string[] } {
   const r = e.rounds.at(-1);
   const t = r?.tables.find((x) => x.table === table);
   const m = e.mtt;
-  if (!m || !r || r.n !== round || !t || e.phase !== 'playing' || !report.stacks || report.stacks.length !== t.seats.length) return [];
+  if (!m || !r || r.n !== round || !t || e.phase !== 'playing' || !report.stacks || report.stacks.length !== t.seats.length) return { out: [], back: [] };
   t.report = structuredClone(report);
   const busted: { id: string; before: number }[] = [];
   t.seats.forEach((s, i) => {
@@ -98,9 +99,12 @@ export function mttHand(e: EventState, round: number, table: number, report: Tab
     if (had > 0 && report.stacks![i] === 0) busted.push({ id: s.entrant, before: report.before?.[i] ?? had });
   });
   busted.sort((a, b) => a.before - b.before);
-  m.out.push(...busted.map((x) => x.id));
+  const back = m.out.filter((id) => m.chips[id] > 0);
+  m.out = m.out.filter((id) => !back.includes(id));
+  const out = busted.map((x) => x.id);
+  m.out.push(...out);
   if (live(e).length <= 1) e.phase = 'done';
-  return busted.map((x) => x.id);
+  return { out, back };
 }
 
 /** The players still in at a table. */

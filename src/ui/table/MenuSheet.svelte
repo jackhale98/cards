@@ -142,7 +142,7 @@
       onclick={() => {
         onclose();
         app.leaveTable();
-      }}>{app.isHost && !app.hasGuests ? 'Close table' : 'Leave table'}</button
+      }}>{app.isHost && !app.hasGuests && !view.lobby.event ? 'Close table' : 'Leave table'}</button
     >
   </div>
   {#if rules.length}

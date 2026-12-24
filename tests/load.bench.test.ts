@@ -406,8 +406,9 @@ async function run(format: string, tables: number): Promise<Result> {
       },
       onRound: (r) => ref.desk!.round(r),
       onOut: (m) => ref.desk!.out(m),
+      onBack: (m) => ref.desk!.back(m),
     });
-    const save = () => directorSave({ code: CODE, hostKey: 'host-key', registry, director: d, desk: ref.desk!, backup });
+    const save = (standby = false) => directorSave({ code: CODE, hostKey: 'host-key', registry, director: d, desk: ref.desk!, backup, standby });
     // as the app does (src/event.svelte.ts): its own screen's data at each change, and a save soon after
     let saveTimer: ReturnType<typeof setTimeout> | null = null;
     const saveSoon = () => {
@@ -511,7 +512,7 @@ async function run(format: string, tables: number): Promise<Result> {
   }
   net.fold();
   const secs = (Date.now() - start) / 1000;
-  const sealed = (await sealSave(save())).length;
+  const sealed = (await sealSave(save(true))).length;
   const directorMs = meter.spent.get('director') ?? 0;
   const ofPhones = (m: Map<string, number>) => Math.max(0, ...[...m].filter(([who]) => who.startsWith('phone:')).map(([, x]) => x));
   const result: Result = {

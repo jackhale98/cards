@@ -76,6 +76,12 @@ export type EventInMsg =
    * table from it (see Desk.adopt).
    */
   | { t: 'evTableBackup'; blob: string; v: number; token: string }
+  /**
+   * From a table's host: it's leaving, its game going on (knocked out, say). `handed`: someone
+   * playing there hosts it next, and will link up; else nobody there can, and the director is to,
+   * now (an older director sees the table go quiet, and takes it over then).
+   */
+  | { t: 'evLeaving'; handed: boolean }
   /** From a table's host: it's still here (when it has had nothing else to say for a while). */
   | { t: 'evAlive' }
   /** A board patch didn't fit the board this device has: the whole board again. */

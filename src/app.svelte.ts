@@ -39,6 +39,9 @@ export const TAKEOVER_OFFER_MS = 25_000;
 const TAKEOVER_TRY_MS = 60_000;
 const TAKEOVER_AGAIN_MS = 2500;
 
+/** What holds the key to a table's backups (see App.keeper). */
+type KeyKeeper = Pick<RelayTransport, 'release' | 'takeover'> & { deposit(key: string, token: string): unknown; check?(): void };
+
 export type Route =
   | { name: 'home'; code?: string }
   | { name: 'room'; code: string }
@@ -395,6 +398,7 @@ class App {
         becomeId: (cid) => this.becomeId(cid),
         inUse,
         sit: (m, key) => this.sit(m, key),
+        passTableOn: () => this.passTableOn(),
         brain: () => this.brain,
         still: !!devTable().still,
         seed: devTable().seed,
@@ -873,7 +877,7 @@ class App {
       // host handoff: players (and a tournament's director) get sealed backups; the relay keeps the
       // key. (Testing in one browser, a tournament's table leaves it with the stand-in for the
       // relay, so its director can take it over: see LocalTransport.deposit)
-      const relay = this.transport.network<RelayTransport>('relay') ?? (host.lobby.event ? this.transport.network<LocalTransport>('local') : undefined);
+      const relay = this.keeper;
       // (after a reload, the same key: the backups players hold already can still be opened)
       const mine = relay ? (kept && !how.takeover ? kept : { key: newBackupKey(), token: newBackupKey() }) : null;
       this.escrow = mine;
@@ -1069,7 +1073,7 @@ class App {
       let backup: ReturnType<App['savedBackup']> = null;
       for (const until = Date.now() + TAKEOVER_TRY_MS; ;) {
         backup = this.savedBackup(code);
-        const relay = this.transport?.network<RelayTransport>('relay');
+        const relay = this.keeper;
         if (!backup || !relay) return this.say('This phone has no backup of the table to carry on from');
         res = await relay.takeover(claim, backup.token);
         if (this.currentCode !== code || this.client !== from) return;
@@ -1082,7 +1086,7 @@ class App {
           };
           return this.say(why[res.error ?? ''] ?? 'Couldn’t take over the table');
         }
-        if (res.error === 'offline') relay.check();
+        if (res.error === 'offline') relay.check?.();
         await new Promise((r) => setTimeout(r, TAKEOVER_AGAIN_MS));
         if (this.currentCode !== code || this.client !== from) return;
         // (the host is back, or someone else is hosting: nothing to take)
@@ -1109,6 +1113,15 @@ class App {
     }
   }
 
+  /**
+   * Where a table's backup key is left, and got from to take the table over: our relay. (Testing in
+   * one browser, a tournament's table has the stand-in for it: see LocalTransport.deposit.)
+   */
+  private get keeper(): KeyKeeper | undefined {
+    const event = this.host?.lobby.event ?? this.view?.lobby.event;
+    return this.transport?.network<RelayTransport>('relay') ?? (event ? this.transport?.network<LocalTransport>('local') : undefined);
+  }
+
   /** Who'd host if we left now (null: nobody could, or we don't host). */
   get heir(): { id: string; name: string } | null {
     return this.host && this.transport?.network('relay') ? this.host.heir : null;
@@ -1124,23 +1137,52 @@ class App {
     const host = this.host;
     const heir = this.heir;
     if (!host || !heir) return;
-    const relay = this.transport?.network<RelayTransport>('relay');
-    // (the key to this backup, with the relay before they ask for it: see openHost, onFirst)
-    if (relay && this.escrow) await relay.deposit(this.escrow.key, this.escrow.token);
-    if (!(await host.handOver(heir.id))) return this.say(`Couldn’t reach ${heir.name}’s phone — try again`);
-    relay?.release();
-    this.forgetSaved();
+    if (!(await this.handTo(host, heir.id))) return this.say(`Couldn’t reach ${heir.name}’s phone — try again`);
     // (their seat's still theirs, at the table that carries on)
     if (this.currentCode) rememberSeat(this.currentCode, this.cid, seatKey(), { sat: true });
     // (a moment for it all to get away before this table closes)
     setTimeout(() => this.host === host && this.go('/'), 400);
   }
 
-  /** Leave the table on purpose (the host: closing it for everyone, who are told). */
-  quit() {
+  /** The table we host carries on from its state now, at `cid`'s phone (null: a tournament's director's). False: it can't, and we host it still. */
+  private async handTo(host: Host, cid: string | null): Promise<boolean> {
+    const relay = this.keeper;
+    // (the key to this backup, with the relay before they ask for it: see openHost, onFirst)
+    if (relay && this.escrow) await relay.deposit(this.escrow.key, this.escrow.token);
+    if (!(await host.handOver(cid))) return false;
+    relay?.release();
+    this.forgetSaved();
+    return true;
+  }
+
+  /**
+   * We're leaving a tournament's table we host (knocked out, say). If its game goes on, it does so
+   * at the phone of someone still playing there; with nobody to host it, the director does.
+   */
+  private async passTableOn() {
     const host = this.host;
-    // (a tournament's table carries on without this phone: its director sees to it)
+    if (!host?.goesOn) return;
+    const heir = host.heir;
+    try {
+      const handed = !!heir && (await this.handTo(host, heir.id));
+      if (!handed) await this.handTo(host, null);
+      if (this.host !== host) return;
+      this.events?.leavingTable(handed);
+    } catch (e) {
+      // (we go all the same: the director takes the table over once it's been quiet a while)
+      console.warn('Couldn’t hand the table on', e);
+    }
+    // (a moment for it all to get away before this table closes)
+    await new Promise((r) => setTimeout(r, 400));
+  }
+
+  /** Leave the table on purpose (the host: closing it for everyone, who are told). */
+  async quit() {
+    const host = this.host;
+    // (a tournament's table carries on without this phone)
     if (!host || host.lobby.event) {
+      if (host) await this.passTableOn();
+      if (this.host !== host) return;
       this.leave();
       return this.go('/');
     }

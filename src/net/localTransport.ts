@@ -79,6 +79,18 @@ export class LocalTransport implements Transport {
     this.heartbeat = setInterval(() => !this.closed && write(), LOCAL_ALIVE_MS);
   }
 
+  /** Hosting: hand the room over now (a takeover needn't wait to see that we've gone). */
+  release() {
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    this.heartbeat = null;
+    try {
+      const e = JSON.parse(localStorage.getItem(this.escrowKey) ?? 'null');
+      if (e) localStorage.setItem(this.escrowKey, JSON.stringify({ ...e, alive: 0 }));
+    } catch {
+      /* private mode */
+    }
+  }
+
   /** Take over a room whose host has gone (as the relay does: once, with the token, after a while). */
   async takeover(_newHostKey: string, token: string): Promise<{ key?: string; error?: string }> {
     let e: { key: string; token: string; alive: number } | null = null;

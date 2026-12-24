@@ -8,11 +8,11 @@ import { directorSave, type DirectorSave, type Escrow } from '../src/net/directo
 import { LocalTable } from '../src/net/director/tables';
 import { newSecret, seatKeyFor, type SignedMove } from '../src/net/eventCrypto';
 import { EventLink, isOurMove, type EventIdentity } from '../src/net/eventLink';
-import { Host } from '../src/net/host';
+import { Host, type HostSnapshot } from '../src/net/host';
 import { Uplink } from '../src/net/host/uplink';
 import { makeRoomCode, type Msg } from '../src/net/protocol';
 import type { Transport } from '../src/net/transport';
-import { newBackupKey } from '../src/net/backup';
+import { newBackupKey, open } from '../src/net/backup';
 import { Bus, MemTransport } from './netHarness';
 
 /**
@@ -22,6 +22,8 @@ import { Bus, MemTransport } from './netHarness';
  */
 
 export const CODE = 'BCDFGH';
+/** As the app's (src/event.svelte.ts). */
+const HOST_LEAVES_AFTER_MS = 1500;
 
 /**
  * Rooms by code. A connection joins its room a moment after it's made (as a real one would). As
@@ -61,7 +63,8 @@ export class Net {
 /**
  * A phone, doing what the app does: sign up, then follow each move (checked) to host a table or sit
  * at one, keeping its link to the director all the while (quiet at a table). With `escrow`, a
- * table it hosts leaves its backup key with "the relay" (as the app's relay transport does).
+ * table it hosts leaves its backup key with "the relay" (as the app's relay transport does), and
+ * one handed to it by its host is hosted from the backup it holds.
  */
 export class Phone {
   id: EventIdentity;
@@ -71,10 +74,14 @@ export class Phone {
   uplink: Uplink | null = null;
   at: SignedMove | null = null;
   moves: SignedMove[] = [];
+  /** Hosting: the move it's about to follow (see go). */
+  private next: SignedMove | null = null;
+  /** The latest backup of its table it holds, as a player there. */
+  private backup: { blob: string; token?: string } | null = null;
   constructor(
     private net: Net,
     name: string,
-    private escrow?: Escrow,
+    private escrow?: Escrow & { release?(code: string): void },
   ) {
     this.id = { code: CODE, cid: name.toLowerCase(), name, secret: newSecret() };
     this.link = new EventLink(net.open, this.id);
@@ -82,8 +89,46 @@ export class Phone {
   }
   /** (`direct`: from the director itself, whose round is the round, even an earlier one: see event.svelte.ts follow) */
   go(m: SignedMove, direct = false) {
-    if (!isOurMove(this.id, m) || (this.at && m.round < this.at.round && !direct) || (this.at && m.room === this.at.room)) return;
+    const last = this.next ?? this.at;
+    if (!isOurMove(this.id, m) || (last && m.round < last.round && !direct) || (last && m.room === last.room)) return;
     this.moves.push(m);
+    if (!this.uplink) return this.follow(m);
+    // (hosting: a moment for the moves it's passing on; and, out of a game that goes on, the table handed on first)
+    this.next = m;
+    setTimeout(async () => {
+      if (this.next === m && m.table === 0) await this.passTableOn();
+      if (this.next !== m) return;
+      this.next = null;
+      this.follow(m);
+    }, HOST_LEAVES_AFTER_MS);
+  }
+  /** As App.passTableOn. */
+  private async passTableOn() {
+    const { host, uplink, escrow } = this;
+    if (!host?.goesOn) return;
+    const heir = host.heir;
+    const handed = !!heir && (await host.handOver(heir.id));
+    if (!handed) await host.handOver(null);
+    escrow?.release?.(this.at!.room);
+    uplink?.leaving(handed);
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  /** As App.takeOver: the host has handed us the table. */
+  private async takeOver() {
+    const { at, client, backup, escrow } = this;
+    if (!at || !client || !backup?.token || !escrow) return;
+    for (let i = 0; i < 24 && this.client === client; i++) {
+      const { key } = await escrow.takeover(at.room, 'new-host', backup.token);
+      if (key) {
+        const snap = await open<HostSnapshot>(backup.blob, key);
+        client.close();
+        this.client = null;
+        return this.sit({ ...at, host: true }, snap);
+      }
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+  }
+  private follow(m: SignedMove) {
     this.leaveTable();
     this.at = m;
     // (no table this round: wait at the event, with the director)
@@ -92,20 +137,24 @@ export class Phone {
     this.link?.setQuiet(true);
     this.sit(m);
   }
-  private sit(m: SignedMove) {
+  private sit(m: SignedMove, restore?: HostSnapshot) {
     const { cid, name, secret } = this.id;
     if (m.host) {
       const t = this.net.open(m.room);
       const backup = this.escrow ? { backupKey: newBackupKey(), takeoverToken: newBackupKey() } : {};
-      this.host = new Host(t, m.room, { cid, name }, undefined, backup);
+      // (a seat key of its own, as the app's tabs have)
+      this.host = new Host(t, m.room, { cid, name, key: `tab-${cid}` }, restore, { ...backup, takeover: !!restore });
       if (this.escrow) this.escrow.deposit(m.room, t, backup.backupKey!, backup.takeoverToken!);
-      this.host.expectTable({ code: CODE, name: 'Swiss', round: m.round, table: m.table });
+      if (restore) this.host.resume();
+      else this.host.expectTable({ code: CODE, name: 'Swiss', round: m.round, table: m.table });
       // (as the app does: through the room its link to the director is in)
       this.uplink = new Uplink(this.net.open, this.link?.room ?? CODE, this.host, { cid, secret, round: m.round, table: m.table });
       this.uplink.onMove = (mv) => this.go(mv);
     } else {
       this.client = new Client(this.net.open(m.room), cid, name, undefined, false, seatKeyFor(secret, CODE, m.round, m.table));
       this.client.onMove = (mm) => mm.ev && this.go(mm.ev);
+      this.client.onBackup = (b) => (this.backup = b);
+      this.client.onLeaving = (to) => void (to === cid && this.takeOver());
     }
   }
   /** "Find my table": back to the director, which says where (and shows the event). */
@@ -118,6 +167,7 @@ export class Phone {
   }
   /** The phone goes to sleep: everything it had open goes quiet (as a relay sees a phone that's gone). */
   sleep() {
+    this.next = null;
     this.leaveTable();
     this.link?.close();
     this.link = null;
@@ -166,6 +216,7 @@ export function director(
     pause: null,
     onRound: (r) => ref.desk!.round(r),
     onOut: (m) => ref.desk!.out(m),
+    onBack: (m) => ref.desk!.back(m),
     keyFor: (m, round, table) => seatKeyFor(registry.secretOf(m)!, CODE, round, table),
     makeTable: (round, t, { restore, room } = {}) => {
       // (on one of its players' phones, unless the director hosts the tables, or this one now)
@@ -193,8 +244,16 @@ export function director(
   }));
   d.onChange = () => desk.changed();
   d.resume();
-  const save = () =>
-    directorSave({ code: CODE, hostKey: o.restore?.hostKey ?? 'host-key', registry, director: d, desk, backup: { key: backup.key, token: backup.token } });
+  const save = (standby = false) =>
+    directorSave({
+      code: CODE,
+      hostKey: o.restore?.hostKey ?? 'host-key',
+      registry,
+      director: d,
+      desk,
+      backup: { key: backup.key, token: backup.token },
+      standby,
+    });
   return { d, desk, registry, save };
 }
 
@@ -204,6 +263,11 @@ export class FakeEscrow implements Escrow {
   constructor(private net: Net) {}
   deposit(code: string, room: Transport, key: string, token: string) {
     this.rooms.set(code, { key, token, host: room.selfId });
+  }
+  /** Handing the room over on purpose: a takeover needn't wait for its host to be gone. */
+  release(code: string) {
+    const r = this.rooms.get(code);
+    if (r) r.host = '';
   }
   async takeover(code: string, _newHostKey: string, token: string) {
     const r = this.rooms.get(code);

@@ -179,6 +179,11 @@ export class Uplink {
     }
   }
 
+  /** We're leaving the table, its game going on: at the phone of someone there (`handed`), or the director's (see evLeaving). */
+  leaving(handed: boolean) {
+    if (this.linked) this.say({ t: 'evLeaving', handed });
+  }
+
   private say(msg: EventInMsg) {
     if (!this.director) return;
     this.spoke = Date.now();

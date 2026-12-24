@@ -59,6 +59,8 @@ export interface DirectorOptions {
   onRound?: (r: Round | null) => void;
   /** Multi-table poker: these people have been knocked out (to the event's room, to watch the rest). */
   onOut?: (members: string[]) => void;
+  /** …and these are back in it: the hand that knocked them out was played again, from a backup made before it. */
+  onBack?: (members: string[]) => void;
   restore?: DirectorSnapshot;
 }
 
@@ -166,6 +168,8 @@ export class Director {
     this.listen(link, r, t);
     this.links.set(table, link);
     was.close();
+    // (the backup may be from before the blinds last went up there: told again at its next hand)
+    this.levels.delete(table);
     if (this.reseating?.tables.includes(table)) {
       link.hold(true);
       if (link.idle()) this.reseating.held.add(table);
@@ -231,6 +235,7 @@ export class Director {
       if (n.kind === 'held' && this.links.get(t.table) !== link) return;
       this.news(r.n, t.table, n);
     };
+    link.onLinked = () => void this.levels.delete(t.table);
   }
 
   private closeTables() {
@@ -322,9 +327,10 @@ export class Director {
     }
     const report = cleanReport(n.kind === 'hand' ? n.report : n.result.report);
     if (!report) return;
-    const out = mttHand(e, round, table, report);
-    const members = out.map((id) => e.entrants.find((x) => x.id === id)?.members[0]).filter((m): m is string => !!m);
-    if (members.length) this.o.onOut?.(members);
+    const { out, back } = mttHand(e, round, table, report);
+    const members = (ids: string[]) => ids.map((id) => e.entrants.find((x) => x.id === id)?.members[0]).filter((m): m is string => !!m);
+    if (out.length) this.o.onOut?.(members(out));
+    if (back.length) this.o.onBack?.(members(back));
     if (e.phase === 'done') {
       this.closeTables();
       this.clock();

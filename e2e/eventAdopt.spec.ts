@@ -73,3 +73,46 @@ test('a table whose host’s tab closes goes on, hosted by the director', async 
     .toBe(true);
   await expect(other.getByText("That's the tournament!")).toBeVisible({ timeout: 20_000 });
 });
+
+test('a player hosting their table leaves it: the other player’s phone hosts it from there, and they can come back to it', async ({ context }) => {
+  const director = await context.newPage();
+  await director.setViewportSize({ width: 1280, height: 800 });
+  await director.goto(URL);
+  await director.fill('input[aria-label="Your name"]', 'Dee');
+  await director.getByRole('button', { name: 'Run a tournament' }).click();
+  await director.getByLabel('Game', { exact: true }).selectOption('gin-rummy');
+  await expect(director.getByText('Directing · Gin Rummy')).toBeVisible({ timeout: 20_000 });
+  const code = (await director.locator('.code').getAttribute('aria-label'))!.replace('Code ', '');
+  const phones: Page[] = [];
+  for (const name of ['Ann', 'Bo']) {
+    const p = await context.newPage();
+    await p.setViewportSize({ width: 852, height: 393 });
+    await p.goto(URL);
+    await p.fill('input[aria-label="Your name"]', name);
+    await p.fill('input[aria-label="Table code"]', code);
+    await p.getByRole('button', { name: 'Sign me up' }).click();
+    await expect(p.getByText("You're in.")).toBeVisible();
+    phones.push(p);
+  }
+  await director.getByRole('button', { name: 'Start the tournament' }).click();
+  for (const p of phones) await expect(p.locator('.table')).toBeVisible({ timeout: 20_000 });
+  await expect.poll(async () => (await Promise.all(phones.map(hosts))).filter(Boolean).length, { timeout: 20_000 }).toBe(1);
+  const host = (await hosts(phones[0])) ? phones[0] : phones[1];
+  const other = phones.find((p) => p !== host)!;
+  await host.evaluate(() => (window as unknown as Hooks).__advance(6));
+  const cards = (p: Page) => p.locator('.hand .slot').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')).sort());
+  const held = await cards(host);
+  expect(held.length).toBeGreaterThan(0);
+
+  await host.getByRole('button', { name: 'Menu' }).click();
+  await host.getByRole('button', { name: 'Leave table' }).click();
+  await expect(host.getByRole('button', { name: 'Run a tournament' })).toBeVisible({ timeout: 10_000 });
+  await expect.poll(() => hosts(other), { timeout: 15_000 }).toBe(true);
+
+  // back by the tournament's code: at their table again, in their own seat, as a player
+  await host.fill('input[aria-label="Table code"]', code);
+  await host.getByRole('button', { name: 'Sign me up' }).click();
+  await expect.poll(() => cards(host), { timeout: 20_000 }).toEqual(held);
+  expect(await hosts(host)).toBe(false);
+  expect(await hosts(other)).toBe(true);
+});

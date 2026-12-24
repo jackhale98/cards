@@ -69,13 +69,13 @@ Nothing was dropped in any of them, and every player was at their table within t
 
 ### Swiss, tables on phones
 
-| Tables | Players | Director busy | Busiest second | Longest task | A move |  Save | Standby copy |
-| -----: | ------: | ------------: | -------------: | -----------: | -----: | ----: | -----------: |
-|      4 |      16 |          0.0% |           8 ms |         7 ms | 0.1 ms |  5 KB |         2 KB |
-|      8 |      32 |          0.1% |           6 ms |         4 ms | 0.1 ms | 10 KB |         4 KB |
-|     16 |      64 |          0.1% |          20 ms |         7 ms | 0.1 ms | 19 KB |         7 KB |
-|     32 |     128 |          0.2% |         155 ms |        74 ms | 0.1 ms | 37 KB |        13 KB |
-|     64 |     256 |          0.7% |         167 ms |        29 ms | 0.2 ms | 75 KB |        26 KB |
+| Tables | Players | Director busy | Busiest second | Longest task | A move |   Save | Standby copy |
+| -----: | ------: | ------------: | -------------: | -----------: | -----: | -----: | -----------: |
+|      4 |      16 |          0.0% |           8 ms |         7 ms | 0.1 ms |  17 KB |         2 KB |
+|      8 |      32 |          0.1% |           6 ms |         4 ms | 0.1 ms |  34 KB |         4 KB |
+|     16 |      64 |          0.1% |          20 ms |         7 ms | 0.1 ms |  67 KB |         7 KB |
+|     32 |     128 |          0.2% |         155 ms |        74 ms | 0.1 ms | 134 KB |        13 KB |
+|     64 |     256 |          0.7% |         167 ms |        29 ms | 0.2 ms | 269 KB |        26 KB |
 
 | Tables | Messages a second | Busiest connection | Dropped | Peers in a room | Turned away (longest wait) | Connections in a minute | Longest to a table |
 | -----: | ----------------: | -----------------: | ------: | --------------: | -------------------------: | ----------------------: | -----------------: |
@@ -187,7 +187,8 @@ of the poker.
   of the time, and a third for poker while every table is full; people play slower than that. It pauses for up to
   0.4 seconds when poker tables are re-seated. A phone directing should keep to 16 or so
   tables on itself, and leave the rest on players' phones.
-- **The save** is under 1 MB at 64 tables on the director (each table's game is in it). The browser
+- **The save** is under 1 MB at 64 tables on the director (each table's game is in it), and about a
+  quarter of that with them on phones (each table's latest backup, sealed: 3 KB or so). The browser
   allows about 5 MB, so a few hundred tables would fit.
 - **The standby's copy**, sealed and compressed, is a fraction of the save: at most about 110 KB at
   64 poker tables, under its 480 KB.

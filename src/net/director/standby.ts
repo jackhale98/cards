@@ -79,6 +79,8 @@ export function directorSave(o: {
   director: Director;
   desk: Desk;
   backup: DirectorSave['backup'];
+  /** For a standby's copy (see Desk.saved). */
+  standby?: boolean;
 }): DirectorSave {
   return {
     v: 1,
@@ -86,7 +88,7 @@ export function directorSave(o: {
     hostKey: o.hostKey,
     registry: o.registry.snapshot(),
     director: o.director.snapshot(),
-    desk: o.desk.saved(),
+    desk: o.desk.saved(o.standby),
     backup: o.backup,
     at: Date.now(),
   };
