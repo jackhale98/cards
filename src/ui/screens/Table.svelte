@@ -1008,11 +1008,13 @@
     }
   }
   /* (over the top of the middle: it's what the table is waiting on) */
+  /* (in a narrow middle, or with wide letters, the button goes under what it's about) */
   .dropped {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.6rem;
+    gap: 0.25rem 0.6rem;
     max-width: calc(100% - 16px);
     padding: 0.2rem 0.25rem 0.2rem 0.9rem;
     border-radius: 18px;
@@ -1022,10 +1024,14 @@
     font-size: 0.82rem;
   }
   .dropped span {
+    flex: 1 1 9rem;
     min-width: 0;
+    padding-block: 0.15rem;
+    overflow-wrap: anywhere;
     line-height: 1.25;
   }
   .dropped .btn {
+    margin-left: auto;
     min-height: 40px;
     padding: 0.2rem 0.8rem;
     font-size: 0.8rem;

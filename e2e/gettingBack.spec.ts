@@ -132,6 +132,8 @@ for (const size of [
     const hana = await phone(context, 'Hana');
     const gus = await phone(context, 'Christopher Leeds', codeOf(hana));
     await hana.setViewportSize(size);
+    // (wide letters, as some phones have: what fits in these fits in most)
+    await hana.addStyleTag({ content: `:root { --font-ui: 'DejaVu Sans', Verdana, sans-serif }` });
     const row = hana.locator('.lobby li', { hasText: 'Christopher' });
     await expect(row).toBeVisible();
     const inside = await row.evaluate((li) => {
