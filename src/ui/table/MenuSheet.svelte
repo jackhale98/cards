@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { app, inviteUrl } from '../../app.svelte';
+  import { app } from '../../app.svelte';
   import type { GameInfo } from '../../games';
   import { SCREEN_SOUND } from '../../net/host/limits';
   import type { View } from '../../net/protocol';
   import Sheet from '../components/Sheet.svelte';
   import { bugReportLink } from '../contact';
+  import { copyInvite } from '../copy';
   import { HAND_SORT_LABEL } from '../handOrder';
   import { canNotify } from '../turnAlert';
   import type { TableSettings } from './settings.svelte';
@@ -49,6 +50,8 @@
       app.say('Full screen isn’t available here — on iPhone, tap Share, then Add to Home Screen');
     }
   }
+  /** "Back to lobby" tapped once, mid-game. */
+  let ending = $state(false);
   const screenSoundOn = $derived(view.lobby.screenSound !== false);
 </script>
 
@@ -64,7 +67,14 @@
       <button class="btn" onclick={() => settings.toggleFourColour()}>{settings.fourColour ? 'Four-colour suits: on' : 'Four-colour suits: off'}</button>
       <button class="btn" onclick={() => settings.toggleHints()}>{settings.hints ? 'Show playable cards: on' : 'Show playable cards: off'}</button>
       {#if canNotify()}
-        <button class="btn" onclick={() => settings.toggleTurnAlerts()}>{settings.turnAlerts ? 'Turn notifications: on' : 'Turn notifications: off'}</button>
+        <button
+          class="btn"
+          onclick={async () => {
+            const wanted = !settings.turnAlerts;
+            await settings.toggleTurnAlerts();
+            if (wanted && !settings.turnAlerts) app.say('Notifications are blocked here — allow them for this site in your browser’s settings');
+          }}>{settings.turnAlerts ? 'Turn notifications: on' : 'Turn notifications: off'}</button
+        >
       {/if}
       <button
         class="btn"
@@ -102,20 +112,18 @@
     {#if !display && !game.realtime}<button class="btn" onclick={() => onsheet('save')}>Save this game</button>{/if}
     {#if !display}<button class="btn" onclick={() => onsheet('tv')}>Show on a TV</button>{/if}
     {#if app.controls}<button class="btn" onclick={() => onsheet('look')}>Card backs & cloth</button>{/if}
-    <button
-      class="btn"
-      onclick={() => {
-        navigator.clipboard?.writeText(inviteUrl(view.lobby.code));
-        app.say('Invite link copied');
-      }}>Copy invite link</button
-    >
+    <button class="btn" onclick={() => copyInvite(view.lobby.code)}>Copy invite link</button>
     {#if app.controls}
+      <!-- (a game in play ends for everyone: a second tap to be sure) -->
       <button
-        class="btn good"
+        class="btn"
+        class:good={!ending}
+        class:danger={ending}
         onclick={() => {
+          if (!ending && view.state && view.state.phase !== 'gameOver') return (ending = true);
           app.controls?.endGame();
           onclose();
-        }}>Back to lobby</button
+        }}>{ending ? 'End this game for everyone?' : 'Back to lobby'}</button
       >
     {/if}
     <a class="btn" href={bugReportLink({ game: game.config.name, table: view.lobby.code })}>Report a problem</a>
@@ -132,9 +140,9 @@
     <button
       class="btn danger"
       onclick={() => {
-        app.leave();
-        app.go('/');
-      }}>{app.isHost ? 'Close table' : 'Leave table'}</button
+        onclose();
+        app.leaveTable();
+      }}>{app.isHost && !app.hasGuests ? 'Close table' : 'Leave table'}</button
     >
   </div>
   {#if rules.length}

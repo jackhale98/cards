@@ -147,6 +147,22 @@ describe('cheat (pagat)', () => {
     }
   });
 
+  it('the cards turned up at the end count against whoever picks them up', () => {
+    const s = g.setup(people(3), 1, {});
+    const p = s.turn!;
+    const [b, c] = [(p + 1) % 3, (p + 2) % 3];
+    s.zones[`hand:${p}`].cards = ['AS', 'AH', 'AD'].map((id) => ({ id }));
+    s.zones[`hand:${b}`].cards = ['3S', '4S'].map((id) => ({ id }));
+    s.zones[`hand:${c}`].cards = ['5S', '6S', '7S'].map((id) => ({ id }));
+    g.apply(s, p, { type: 'play', cards: ['AS', 'AH', 'AD'] });
+    g.apply(s, b, { type: 'cheat' });
+    expect(s.phase).toBe('gameOver');
+    // the caller was wrong: two cards and the three aces make five, more than the other player's three
+    const places = g.standings!(s);
+    expect(places[p]).toBeLessThan(places[c]);
+    expect(places[c]).toBeLessThan(places[b]);
+  });
+
   it('going out wins only once nobody challenges', () => {
     const s = g.setup(people(3), 3, {});
     const p = s.turn!;

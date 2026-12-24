@@ -101,6 +101,8 @@ src/ui/layout/         where each zone's cards go in its frame: pure functions, 
                        stack, spread, piles; index.ts picks; seat.ts, the seats' small cards); frames.svelte.ts,
                        the frames zones register; table.ts, how big everything is (and the sizes the page sets)
 src/ui/motion.ts       the slide of what isn't a card (labels, the pot) as the table changes
+src/ui/dialog.ts       every sheet and pop-up (`use:dialog`): keyboard, focus, and the browser's Back, which closes
+                       the top one (app.staysPut; with none open it asks a host with guests before leaving)
 src/ui/components/CardLayer.svelte  draws every card on the table, one element each, eased from place to
                        place; Zone.svelte / Hand.svelte are the frames (what you tap, in order)
 src/app.svelte.ts      app state, routing, starting a host or client
@@ -139,6 +141,14 @@ docs/SCALE.md          how big a tournament runs well, measured (pnpm load), and
   is with the relay until the director has gone; likewise the director holds each player-hosted
   table's backup, sealed, until that table's host has gone quiet. Every network path is in
   `tests/eventNet.test.ts`, `tests/eventTakeover.test.ts` and `tests/eventRobust.test.ts`.
+- **Any message can be lost, and a socket can be dead while it looks open** (a phone changing
+  networks). A player's move carries a number and is sent again until the host acknowledges it
+  (`ack`; `act` with a number already seen is acknowledged, not made again). A new message that must
+  arrive needs its own way to be sent again: the host's `ping` says which view a player should have,
+  tournament moves are repeated until followed. Leaving is said, never guessed: `bye` (a player),
+  `leaving` (the host, perhaps naming who takes over, with `release` to the relay), `removed`.
+  Tests: `tests/poorConnection.test.ts`, `tests/eventPoorConnection.test.ts` (messages dropped,
+  sockets dead) and `e2e/poorConnection.spec.ts` (the same through the real relay).
 - **Rules load lazily.** UI and lobby code use `getGame(id)` (config and traits only). Only the
   host touches rules (`rulesFor`), after `loadRules`. Tests get every engine from `tests/games.ts`.
 - **The schema defines game.json.** Its types are generated (`pnpm gen:types`); a family reads

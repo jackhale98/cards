@@ -12,6 +12,17 @@ export const PING_AFTER_MS = 7000;
 export const RTT_EVERY_MS = 30_000;
 /** A peer silent for this long is treated as gone (it keeps its seat and can come back): two pings unanswered. */
 export const DEAD_AFTER_MS = 20_000;
+/**
+ * In the lobby, someone whose phone drops (a lift, a locked screen) keeps their seat, and their
+ * place in the teams, this long. (Leaving on purpose frees it at once.)
+ */
+export const LOBBY_SEAT_MS = 60_000;
+/** …unless the cards are dealt meanwhile, and they've been gone this long: they're not dealt in. */
+export const LATE_MS = 20_000;
+/** Someone sent to another table who turns up here again within this long never heard: they're told again. */
+export const SENT_OFF_MS = 60_000;
+/** A table everyone has been sent on from stays up this long, for a phone that was out of reach. */
+export const LINGER_MS = 15_000;
 export const UNDO = '__undo';
 /** With take-backs on, bots and automatic steps wait this much longer after a person's move (time to take it back). */
 export const TAKE_BACK_MS = 1500;

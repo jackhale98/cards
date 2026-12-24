@@ -423,7 +423,7 @@ export interface FitInput {
 
 /** Between the table's rows (seats, middle, hand) and between what's stacked in the middle. */
 const ROW_GAP = 4;
-const MAIN_GAP = 6;
+export const MAIN_GAP = 6;
 /** Hand mode pads the middle's top (`.table.handmode main`). */
 const HANDMODE_PAD = 4;
 /** Heights are measured in whole pixels, and a line of text is a fraction more: room for that. */

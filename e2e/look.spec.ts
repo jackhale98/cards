@@ -31,6 +31,7 @@ test('the host picks the card backs and cloth; every phone at the table follows'
 
   // the host's next table starts with the same look; the home screen keeps the usual green
   await host.click('text=Leave');
+  await host.click('text=Close the table for everyone');
   await host.waitForURL((u) => !u.hash.includes('room'));
   await expect.poll(() => cssVar(host, '--felt-1')).toBe('#1d5c47');
   await host.click('text=Start a table');

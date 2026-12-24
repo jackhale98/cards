@@ -36,6 +36,7 @@ test('more people than a game seats: choose who plays, then split the table and 
   // back to the lobby
   await host.click('button[aria-label="Menu"]');
   await host.click('text=Back to lobby');
+  await host.click('text=End this game for everyone?');
   await host.locator('.lobby').waitFor();
 
   // split: Ben and Cal go off to a table Cal hosts

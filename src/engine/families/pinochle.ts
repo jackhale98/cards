@@ -1,6 +1,6 @@
 import { cardLabel, parseCard, type Suit, SUIT_NAME, SUIT_SYMBOL } from '../cards';
 import { createState, deal, hand, ids, log, moveCards, name, nextSeat, placesFromScores, resetDeck, zone } from '../state';
-import { familyRules, assertRule, type Action, type GameConfig, type GameModule, type GameState } from '../types';
+import { familyRules, assertRule, type Action, type ActionSpec, type GameConfig, type GameModule, type GameState } from '../types';
 import { sideName } from '../lib/teams';
 /** This family's settings in game.json (generated from the schema). */
 export type { PinochleRules } from '../schema.gen';
@@ -32,6 +32,7 @@ const power = (id: string) => POWER[parseCard(id).rank];
 const suitOf = (id: string) => parseCard(id).suit as Suit;
 const isCounter = (id: string) => [14, 10, 13].includes(parseCard(id).rank);
 const MIN_BID = 250;
+const MAX_BID = 2000;
 const teamOf = (seat: number) => seat % 2;
 
 /** Points in meld for `cards` with `trump`, and the melds shown (the class rules of pagat's table). */
@@ -352,10 +353,9 @@ export function pinochleFamily(config: GameConfig): GameModule<PinochleData> {
       switch (s.phase) {
         case 'bid': {
           const min = d.bid == null ? MIN_BID : d.bid + 10;
-          return [
-            { type: 'bid', label: 'Bid', style: 'primary', confirm: true, amount: { min, max: 2000, step: 10, default: min } },
-            { type: 'pass', label: 'Pass', confirm: true },
-          ];
+          const pass: ActionSpec = { type: 'pass', label: 'Pass', confirm: true };
+          if (min > MAX_BID) return [pass];
+          return [{ type: 'bid', label: 'Bid', style: 'primary', confirm: true, amount: { min, max: MAX_BID, step: 10, default: min } }, pass];
         }
         case 'trump':
           return [
@@ -403,7 +403,7 @@ export function pinochleFamily(config: GameConfig): GameModule<PinochleData> {
           assertRule(s.phase === 'bid', 'Not bidding now');
           const min = d.bid == null ? MIN_BID : d.bid + 10;
           const amount = a.amount ?? 0;
-          assertRule(amount >= min && amount % 10 === 0, `Bid ${min} or more, in tens`);
+          assertRule(amount >= min && amount <= MAX_BID && amount % 10 === 0, `Bid ${min} or more, in tens`);
           d.bid = amount;
           d.bidder = seat;
           log(s, `${who} bids ${amount}`, seat, `${amount}`);

@@ -30,6 +30,23 @@ describe('five card draw (pagat)', () => {
     expect(chipsIn(s)).toBe(3000);
   });
 
+  it('with someone all in on the ante, everyone checking plays on: their hand is shown, not thrown in', () => {
+    const s = g.setup(people(3), 1, opts());
+    for (let i = 0; i < 3; i++) act(s, 'check');
+    s.players[1].chips = 10;
+    g.apply(s, 0, { type: 'next' });
+    expect(s.data.b.allIn).toEqual([false, true, false]);
+    act(s, 'check');
+    act(s, 'check');
+    expect(s.phase).toBe('draw');
+    while (s.phase === 'draw') act(s, 'standPat');
+    while (s.phase === 'betting') act(s, 'check');
+    expect(s.phase).toBe('handOver');
+    expect(s.data.carry).toBe(0);
+    // the pot carried over and the antes went to somebody
+    expect(s.data.result!.lines[0]).toMatch(/\(60\)/);
+  });
+
   it('the draw: up to three cards from the dealer’s left, then the opener bets first', () => {
     const s = g.setup(people(3), 2, opts());
     const first = s.turn!;

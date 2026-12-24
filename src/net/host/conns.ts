@@ -36,6 +36,12 @@ export class Conns {
   private lastBeat = Date.now();
   /** Hello pacing (see pace). */
   private helloPace = new Map<string, { last: number; pending: Hello | null; timer: ReturnType<typeof setTimeout> | null; ids: number[] }>();
+  /** Who each connection that dropped was, for a while: back under the same id, it's asked to show its key again. */
+  private left = new Map<string, string>();
+  /** When each connection was last asked who it is. */
+  private askedWho = new Map<string, number>();
+  /** The latest moves handled from each person: which of their connections to the table (`n`), and their counts (see repeated). */
+  private moves = new Map<string, { n: string; done: number[] }>();
   /** Replay frames and files asked for, a few a second per connection at most. */
   private framesAsked = new Map<string, { second: number; n: number }>();
 
@@ -125,14 +131,53 @@ export class Conns {
   /** A connection has left: it's no one now. Returns who it was. */
   drop(peer: string): string | undefined {
     const cid = this.peers.get(peer);
+    if (cid !== undefined) {
+      this.left.delete(peer);
+      this.left.set(peer, cid);
+      if (this.left.size > 64) this.left.delete(this.left.keys().next().value!);
+    }
     this.peers.delete(peer);
     this.health.delete(peer);
+    this.askedWho.delete(peer);
     this.displays.delete(peer);
     this.sentAt.delete(peer);
     this.pingedAt.delete(peer);
     this.toldPings.delete(peer);
     if (cid !== undefined && !this.reaches(cid)) this.routes.delete(cid);
     return cid;
+  }
+
+  /** This connection was someone here before it dropped (or we did). */
+  was(peer: string): boolean {
+    return !this.peers.has(peer) && this.left.has(peer);
+  }
+
+  /** Nobody we'd ask back (the host removed them). */
+  stranger(peer: string) {
+    this.left.delete(peer);
+    this.askedWho.set(peer, Infinity);
+  }
+
+  /** A connection may be asked who it is, every couple of seconds at most. */
+  mayAskWho(peer: string): boolean {
+    const now = Date.now();
+    if (now - (this.askedWho.get(peer) ?? 0) < 2000) return false;
+    if (this.askedWho.size > 64) this.askedWho.clear();
+    this.askedWho.set(peer, now);
+    return true;
+  }
+
+  /**
+   * A move that has been handled already: its acknowledgement was lost, or slow, and the phone sent
+   * it again. (False: a new one, noted.) By person, not connection: the repeat may come another way.
+   */
+  repeated(cid: string, n: string, seq: number): boolean {
+    const last = this.moves.get(cid);
+    const done = last?.n === n ? last.done : [];
+    // (older than any we remember: long since handled)
+    if (done.includes(seq) || (done.length >= 32 && seq < done[0])) return true;
+    this.moves.set(cid, { n, done: [...done, seq].slice(-32) });
+    return false;
   }
 
   /** Some connection is `cid`. */
@@ -182,7 +227,8 @@ export class Conns {
       if (fresh) this.toldPings.set(peer, pings);
       this.pingedAt.set(peer, now);
       this.sentAt.set(peer, now);
-      this.send({ t: 'ping', ts: performance.now(), ...(fresh ? { pings } : {}) }, peer);
+      const last = this.sentViews.get(peer);
+      this.send({ t: 'ping', ts: performance.now(), ...(fresh ? { pings } : {}), ...(last ? { hid: last.hid, v: last.v } : {}) }, peer);
     }
     // (the host's own screen hears of every change: that costs nothing)
     const now2 = this.pings(seats);

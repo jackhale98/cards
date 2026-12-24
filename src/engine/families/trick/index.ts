@@ -162,6 +162,10 @@ export function trickTakingFamily(config: GameConfig): GameModule<TrickData> {
           d.round = 0;
           d.scores = d.scores.map(() => 0);
           d.bags = d.bags.map(() => 0);
+          // (bridge: no part score, no games won: startRound sets them out afresh)
+          delete d.below;
+          delete d.games;
+          delete d.rubberWon;
           s.winner = undefined;
           // (duplicate: fresh boards, dealt here; the comparison was with the last game's)
           if (d.boards) Object.assign(d, { boards: dealBoards(g, s, d.boards.length), results: [], others: [] });

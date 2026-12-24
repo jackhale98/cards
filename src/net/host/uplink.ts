@@ -110,8 +110,10 @@ export class Uplink {
     const msg = raw as EventOutMsg;
     if (this.closed || !msg || typeof msg !== 'object') return;
     if (msg.t === 'evHere') {
-      if (this.transport.vouch?.(from) !== false && this.director === null) {
+      const vouched = this.transport.vouch?.(from);
+      if (vouched || (vouched === undefined && (this.director === null || this.director === from))) {
         this.director = from;
+        this.linked = false;
         this.hello(from);
       }
       return;

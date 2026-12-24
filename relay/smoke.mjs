@@ -142,6 +142,7 @@ await wait(21_000);
 check((await ask(p1, 'taker-key-0001', 'a-guess'))?.error === 'not-a-player', 'a device without the players’ token is refused');
 check((await ask(p1, 'taker-key-0001'))?.key === backupKey, 'after a while, a player gets the backup key');
 check((await ask(p2, 'taker-key-0002'))?.error === 'no-backup', 'only one player gets it');
+check((await ask(p1, 'taker-key-0001'))?.key === backupKey, '…and gets it again if they ask again (the answer may have been lost)');
 const back = await connect('hhost2', undefined, 'handoff-host-key', hand);
 await wait(250);
 check(!!(await take(back, (m) => m.t === 'taken')), 'the old host coming back is told the table has moved');
@@ -149,6 +150,32 @@ const nh = await connect('nhost1', undefined, 'taker-key-0001', hand);
 await wait(250);
 check(!!(await take(nh, (m) => m.t === 'welcome')), 'the player who took over hosts the code');
 for (const x of [p1, p2, nh]) x.ws.close();
+
+// a host handing its table over on purpose: nobody has to wait to see that it's gone
+const given = `${room}-given`;
+const gh = await connect('ghost1', undefined, 'giving-host-key', given);
+gh.ws.send(JSON.stringify({ k: 'deposit', key: backupKey, gate: createHash('sha256').update(token).digest('hex') }));
+const gp = await connect('gplay1', undefined, undefined, given);
+gp.ws.send(JSON.stringify({ k: 'release' }));
+await wait(200);
+check((await ask(gp, 'given-taker-01'))?.error === 'host-here', "a player can't give the host's table away");
+gh.ws.send(JSON.stringify({ k: 'release' }));
+await wait(200);
+check((await ask(gp, 'given-taker-01', 'a-guess'))?.error === 'not-a-player', 'a table handed over still needs the players’ token');
+check((await ask(gp, 'given-taker-01'))?.key === backupKey, 'a table handed over can be taken at once');
+for (const x of [gh, gp]) x.ws.close();
+
+// the same host on a new page (reloaded, or back on another network): one of them hosts
+const pages = `${room}-pages`;
+const page1 = await connect('page01', undefined, 'one-host-two-pages', pages);
+const pg = await connect('pguest', undefined, undefined, pages);
+const page2 = await connect('page02', undefined, 'one-host-two-pages', pages);
+check(!!(await take(page1, (m) => m.t === 'moved')), 'the same host on a new page: the old one is told');
+await wait(200);
+check(page1.ws.readyState !== WebSocket.OPEN, '…and closed');
+check((await take(pg, (m) => m.t === 'leave'))?.peer === 'page01', '…and the players hear it leave');
+check((await take(pg, (m) => m.t === 'join'))?.h === 1, '…and the new page join as the host');
+for (const x of [pg, page2]) x.ws.close();
 
 console.log('  (waiting for the sleeping host to go quiet…)');
 await wait(Math.max(0, 41_000 - (Date.now() - sleptAt)));

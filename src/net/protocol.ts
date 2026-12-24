@@ -176,6 +176,8 @@ export interface View {
    * it asked for. Not to be shown: the client answers with a hello carrying its key.
    */
   who?: true;
+  /** This host acknowledges moves (see HostMsg `ack`), so a player's phone sends one again until it is. */
+  acks?: true;
 }
 
 /**
@@ -206,10 +208,16 @@ export type ClientMsg =
       /** Coming back from a table that split off (its code): its finished games, for tonight's tally. */
       from?: string;
       merge?: NightGame[];
+      /** The host (View.hid) whose table this phone is still showing: it hasn't heard if it was sent elsewhere. */
+      seen?: string;
     }
   /** A patch didn't fit the view this player has: send the whole view again. */
   | { t: 'sync' }
-  | { t: 'act'; a: Action; seq: number }
+  /**
+   * A move. `n` names the phone's connection to the table and `seq` counts its moves: one sent again
+   * (its acknowledgement hadn't come) is acknowledged again, never made twice.
+   */
+  | { t: 'act'; a: Action; seq: number; n?: string }
   /** A reaction (an index into REACTIONS), shown on the sender's seat for everyone. */
   | { t: 'react'; e: number }
   /** Replay: the host answers with that moment of that hand (see Frame). */
@@ -218,7 +226,9 @@ export type ClientMsg =
   | { t: 'export'; format?: 'csv' | 'pbn' | 'ohh' }
   | { t: 'pong'; ts: number }
   /** From the player holding the controls while the host's device is the table screen (see Lobby.captain). */
-  | { t: 'lobby'; op: LobbyOp };
+  | { t: 'lobby'; op: LobbyOp }
+  /** Leaving the table on purpose: in the lobby the seat is free at once (a phone that only dropped keeps it a while). */
+  | { t: 'bye' };
 
 /** What the player holding the controls may do: the host's lobby buttons, and back to the lobby. */
 /** The reactions anyone at the table can send (a fixed few: no free text to keep an eye on). */
@@ -245,11 +255,21 @@ export type HostMsg =
   | { t: 'frame'; frame: Frame | null }
   | { t: 'export'; format: 'csv' | 'pbn' | 'ohh'; text: string | null }
   | { t: 'err'; msg: string; seq?: number }
+  /** A move has reached the host, and been made (or refused: then an `err` came first). */
+  | { t: 'ack'; seq: number; n: string }
   /**
    * Heartbeat; clients answer with a pong carrying the same timestamp. `pings`, when they've
-   * changed: the round-trip time (ms) from the host to each seated player, by seat index.
+   * changed: the round-trip time (ms) from the host to each seated player, by seat index. `hid`
+   * and `v`: the latest view this player should have by now (behind it: one was lost, ask again).
    */
-  | { t: 'ping'; ts: number; pings?: (number | null)[] }
+  | { t: 'ping'; ts: number; pings?: (number | null)[]; hid?: string; v?: number }
+  /**
+   * The host is leaving on purpose: `to` (a lobby seat id) takes over hosting, from the backup just
+   * sent to them; nobody: the table is closed.
+   */
+  | { t: 'leaving'; to?: string }
+  /** The host took this player off the table (in the lobby). */
+  | { t: 'removed' }
   /** The whole game, sealed with a key only the relay holds (see backup.ts), for host handoff. */
   | { t: 'backup'; blob: string; v: number; token?: string }
   /**

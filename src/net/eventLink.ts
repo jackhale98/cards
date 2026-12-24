@@ -145,7 +145,13 @@ export class EventLink {
     const msg = raw as EventOutMsg;
     if (this.closed || !msg || typeof msg !== 'object') return;
     if (msg.t === 'evHere') {
-      if (this.transport.vouch?.(from) !== false && this.director === null) this.found(from);
+      const vouched = this.transport.vouch?.(from);
+      if (vouched || (vouched === undefined && (this.director === null || this.director === from))) {
+        this.welcomed = false;
+        this.got = null;
+        this.found(from);
+        this.retry();
+      }
       return;
     }
     if (!this.isDirector(from)) return;

@@ -5,6 +5,14 @@ import type { EventTable, TableNews } from '../host/event';
 import type { View } from '../protocol';
 import type { TableLink } from './tables';
 
+/** What the director keeps of a table on a player's phone (`linkedUp`: its host has been in touch, so there's a game there). */
+export interface SavedRemote {
+  room: string;
+  hostCid: string;
+  tried: string[];
+  linkedUp?: boolean;
+}
+
 /** How a remote table reaches the director's desk (see desk.ts). */
 export interface RemoteDesk {
   place(t: RemoteTable): void;
@@ -35,6 +43,8 @@ export class RemoteTable implements TableLink {
   private others: OtherResult[] = [];
   /** When it was placed (its host has a while to link up). */
   placedAt = 0;
+  /** Some host of it has linked up: the table is being played there. */
+  linkedUp = false;
   /** When its host's link last said anything. */
   heardAt = 0;
   /** Its latest backup, from its host (sealed: the relay holds the key), and the token that takes it over. */
@@ -48,10 +58,10 @@ export class RemoteTable implements TableLink {
     readonly round: number,
     readonly seats: TableRound['seats'],
     table: number,
-    saved?: { room: string; hostCid: string; tried: string[] },
+    saved?: SavedRemote,
   ) {
     this.table = table;
-    if (saved) Object.assign(this, { room: saved.room, hostCid: saved.hostCid, tried: [...saved.tried] });
+    if (saved) Object.assign(this, { room: saved.room, hostCid: saved.hostCid, tried: [...saved.tried], linkedUp: !!saved.linkedUp });
   }
 
   /** The people who play here (bots aside). */
@@ -70,13 +80,14 @@ export class RemoteTable implements TableLink {
   attach(send: (msg: EventOutMsg) => void, peer: string) {
     this.link = { send, peer };
     this.heardAt = Date.now();
+    this.linkedUp = true;
     if (this.seating) this.send({ t: 'evSeat', table: this.seating });
-    if (this.held) this.send({ t: 'evHold', on: true });
+    this.send({ t: 'evHold', on: this.held });
     if (this.featured) this.send({ t: 'evFeature', on: true });
     if (this.others.length) this.send({ t: 'evCompare', others: this.others });
   }
-  detach() {
-    this.link = null;
+  detach(peer: string) {
+    if (this.link?.peer === peer) this.link = null;
   }
 
   send(msg: EventOutMsg) {

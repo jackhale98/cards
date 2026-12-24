@@ -259,6 +259,20 @@ describe('bridge: Chicago and rubber scoring (pagat)', () => {
     expect(s.phase).toBe('gameOver');
   });
 
+  it('rubber: a new game starts a new rubber', () => {
+    const s = g.setup(people, 1, { style: 1 });
+    s.data.games = [1, 1];
+    deal(s, 1, 5, 'D', 11);
+    expect(s.phase).toBe('gameOver');
+    g.apply(s, 0, { type: 'rematch' });
+    expect(s.data.games).toEqual([0, 0]);
+    expect(s.data.below).toEqual([0, 0]);
+    expect(s.data.vul).toEqual([false, false]);
+    // one game doesn't win it
+    deal(s, 0, 4, 'S', 10);
+    expect(s.phase).toBe('roundOver');
+  });
+
   it('rubber: honours held by one player score, and only show when the hand is scored', () => {
     for (let seed = 1; seed < 400; seed++) {
       const s = g.setup(people, seed, { style: 1 });

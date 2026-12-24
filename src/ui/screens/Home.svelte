@@ -12,13 +12,15 @@
   import { loadRecord } from '../record';
 
   let { code: initialCode = '' }: { code?: string } = $props();
-  let code = $state(normaliseAnyCode(untrack(() => initialCode)));
+  let code = $state(normaliseAnyCode(untrack(() => initialCode || app.typedCode)));
   /** A table's code, or a tournament's (six letters). */
   const usable = (c: string) => isValidCode(c) || isEventCode(c);
   /** Arrived by an invite link (`#/join/ABCD`). */
   const invited = untrack(() => (usable(normaliseAnyCode(initialCode)) ? normaliseAnyCode(initialCode) : ''));
   let name = $state(app.name);
   const saved = app.savedHost;
+  /** The table this device was last at, as a player. */
+  const wayBack = invited ? null : app.wayBack;
   // the button lights up as soon as the code is complete; a missing name is asked for on tap
   const canJoin = $derived(usable(code));
   let nameInput: HTMLInputElement;
@@ -49,6 +51,7 @@
     if (!usable(code)) return app.say(`Table codes are ${CODE_LENGTH} letters, tournaments’ ${EVENT_CODE_LENGTH}`);
     if (!display && !name.trim()) return askForName();
     commitName();
+    app.typedCode = code;
     // (a tournament's code: sign up with its director)
     app.go(`/${display ? 'display' : isEventCode(code) ? 'event' : 'room'}/${code}`);
   }
@@ -252,6 +255,11 @@
     {#if saved}
       <button class="resume" onclick={() => app.resumeRoom(saved.code)}>
         ↻ Resume your table <b>{saved.code}</b>
+      </button>
+    {/if}
+    {#if wayBack}
+      <button class="resume" onclick={() => app.go(`/room/${wayBack}`)}>
+        ↩ Back to table <b>{wayBack}</b>
       </button>
     {/if}
   </section>
@@ -490,7 +498,15 @@
   }
   .join {
     display: flex;
+    /* (with the text set large, the button goes under the box rather than squeezing it to nothing) */
+    flex-wrap: wrap;
     gap: 0.5rem;
+  }
+  .join .code {
+    flex: 1 1 8rem;
+  }
+  .join .btn {
+    flex: none;
   }
   .code {
     font-family: var(--font-card);

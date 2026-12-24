@@ -155,6 +155,16 @@ describe('egyptian rat screw', () => {
     expect(s.turn).toBe(0);
   });
 
+  it('a wrong slap that spends the last card of the only player answering gives the pile to the challenger', () => {
+    const s = table(ers, [['2S', '3H', 'KH'], ['4S']]);
+    flip(ers, s); // king: P1 has 3 tries
+    ers.apply(s, 1, { type: 'slap', race: s.data.race, rt: 300 });
+    expect(count(s, 1)).toBe(0);
+    // (not P0 answering their own king)
+    expect(s.turn).toBeNull();
+    expect(s.data.collect).toBe(0);
+  });
+
   it('answering with a court card passes the challenge on', () => {
     const s = table(ers, [
       ['2S', 'KH'],

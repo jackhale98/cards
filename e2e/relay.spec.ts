@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 
 test.setTimeout(180_000);
 
@@ -39,4 +39,44 @@ test('through the relay: each phone’s table is seated and dealt, its host link
   for (const p of phones) await expect(p.locator('.table')).toBeVisible({ timeout: 40_000 });
   // (the director hears from every table: none still setting up)
   await expect(director.getByText('Setting up…')).toHaveCount(0, { timeout: 20_000 });
+});
+
+/** A phone (a browser of its own) at a table through the relay: hosting one, or joining `code`. */
+async function phone(browser: Browser, name: string, code?: string): Promise<Page> {
+  const context = await browser.newContext({ viewport: { width: 852, height: 393 }, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  await page.goto(`${URL}&seed=7${code ? `#/join/${code}` : ''}`);
+  await page.fill('input[aria-label="Your name"]', name);
+  await page.click(code ? 'text=Deal me in' : 'text=Start a table');
+  await page.waitForURL(/#\/room\//);
+  return page;
+}
+const holding = (page: Page) => page.locator('.hand .slot').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')).sort());
+
+test('through the relay: the host’s phone dies, another player takes over, and everyone (the old host too) keeps their cards', async ({ browser }) => {
+  const hana = await phone(browser, 'Hana');
+  const code = hana.url().split('/').pop()!;
+  const ann = await phone(browser, 'Ann', code);
+  await expect(hana.locator('.lobby li', { hasText: 'Ann' })).toBeVisible({ timeout: 20_000 });
+  const ben = await phone(browser, 'Ben', code);
+  await expect(hana.locator('.lobby li', { hasText: 'Ben' })).toBeVisible({ timeout: 20_000 });
+  await hana.locator('[data-game="hearts"]').first().click();
+  await hana.click('text=+ Add bot');
+  await hana.click('button:has-text("Deal Hearts")');
+  for (const p of [hana, ann, ben]) await expect(p.locator('.hand .slot')).toHaveCount(13, { timeout: 20_000 });
+  const cards = await Promise.all([hana, ann, ben].map(holding));
+  // (the backups go out a moment after the deal)
+  await hana.waitForTimeout(3000);
+
+  await hana.goto('about:blank');
+  await ann.getByRole('button', { name: 'Take over hosting' }).click({ timeout: 60_000 });
+  await expect(ann.getByRole('button', { name: 'Take over hosting' })).toHaveCount(0, { timeout: 20_000 });
+  await expect(ben.getByRole('button', { name: 'Take over hosting' })).toHaveCount(0, { timeout: 20_000 });
+  await expect.poll(() => holding(ann), { timeout: 20_000 }).toEqual(cards[1]);
+  await expect.poll(() => holding(ben), { timeout: 20_000 }).toEqual(cards[2]);
+
+  // the old host is back: a player at Ann's table now, in the same seat
+  await hana.goto(`${URL}#/room/${code}`);
+  await expect.poll(() => holding(hana), { timeout: 30_000 }).toEqual(cards[0]);
+  for (const p of [hana, ann, ben]) await p.context().close();
 });

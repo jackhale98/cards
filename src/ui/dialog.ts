@@ -1,5 +1,15 @@
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
+/** The pop-ups open now, the latest last: each one's way to close. */
+const openNow: { close: () => void }[] = [];
+
+/** Close the pop-up on top (the browser's Back does): false if none is open. */
+export function closeTopDialog(): boolean {
+  const top = openNow.at(-1);
+  top?.close();
+  return !!top;
+}
+
 /**
  * A pop-up's keyboard (`use:dialog={close}`): focus moves into it (to an element marked
  * `data-autofocus`, or the first thing that takes focus), Tab and Shift+Tab stay inside it, Escape
@@ -34,11 +44,14 @@ export function dialog(node: HTMLElement, onclose: () => void) {
     }
   };
   node.addEventListener('keydown', key);
+  const mine = { close: () => close() };
+  openNow.push(mine);
   return {
     update(fn: () => void) {
       close = fn;
     },
     destroy() {
+      openNow.splice(openNow.indexOf(mine), 1);
       node.removeEventListener('keydown', key);
       if (back?.isConnected) back.focus({ preventScroll: true });
     },

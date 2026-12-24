@@ -2,7 +2,7 @@
   import SuitText from '../components/SuitText.svelte';
   import { marquee } from '../marquee';
   import { app, inviteUrl } from '../../app.svelte';
-  import { CATEGORIES, categoryOf, GAME_LIST, getGame, GAMES, misfit, playersText, searchGames, startProblem } from '../../games';
+  import { CATEGORIES, categoryOf, GAME_LIST, getGame, GAMES, howToPlay, misfit, playersText, searchGames, startProblem } from '../../games';
   import type { GameInfo } from '../../games';
   import type { View } from '../../net/protocol';
   import { sidesOf } from '../../engine/families/traits';
@@ -13,6 +13,7 @@
   import LookPicker from '../components/LookPicker.svelte';
   import { backOf, clothOf } from '../looks';
   import NetStatus from '../components/NetStatus.svelte';
+  import { copyInvite } from '../copy';
   import { keepAwake } from '../wakeLock';
   import NightBoard from '../components/NightBoard.svelte';
   import PingDot from '../components/PingDot.svelte';
@@ -44,12 +45,9 @@
   $effect(() => (app.isHost ? keepAwake() : undefined));
 
   async function share() {
+    if (!navigator.share) return copyInvite(lobby.code);
     try {
-      if (navigator.share) await navigator.share({ title: 'Join my Lamplight table', text: `Pull up a chair — table ${lobby.code}`, url: joinUrl });
-      else {
-        await navigator.clipboard.writeText(joinUrl);
-        app.say('Invite link copied');
-      }
+      await navigator.share({ title: 'Join my Lamplight table', text: `Pull up a chair — table ${lobby.code}`, url: joinUrl });
     } catch {
       /* cancelled */
     }
@@ -134,6 +132,8 @@
   }
   /** Games played turn by turn can have take-backs (not real-time ones, nor the free table, which has its own undo). */
   const takeBackable = $derived(!game.realtime && !game.config.undo);
+  /** How to play, for this many (while it's still filling up, for a size the game seats). */
+  const rules = $derived(howToPlay(game.config, fits ? playing : (game.config.players.recommended ?? game.config.players.min)));
   /** How many options differ from the game's defaults. */
   const changed = $derived((game.config.options ?? []).filter((o) => lobby.options[o.id] !== undefined && lobby.options[o.id] !== o.default).length);
 </script>
@@ -215,7 +215,15 @@
   <Sheet title={game.config.name} onclose={() => (settings = false)}>
     <p class="small">{game.config.tagline}</p>
     {#if game.config.options?.length || takeBackable}{@render optionList()}{/if}
-    {#if !ctl}<p class="small">{captain ? `${captain.name} chooses` : 'The host chooses'} the settings.</p>{/if}
+    {#if !ctl && (game.config.options?.length || takeBackable)}<p class="small">
+        {captain ? `${captain.name} chooses` : 'The host chooses'} the settings.
+      </p>{/if}
+    {#if rules.length}
+      <div class="eyebrow howto">How to play</div>
+      <ul class="rules">
+        {#each rules as r, k (k)}<li><SuitText text={r} /></li>{/each}
+      </ul>
+    {/if}
   </Sheet>
 {/if}
 
@@ -281,13 +289,7 @@
     <div class="row">
       {#if !lobby.event}<button class="btn" onclick={share}>Share invite</button>{/if}
       <button class="btn" onclick={() => (tv = true)}>TV</button>
-      <button
-        class="btn quiet"
-        onclick={() => {
-          app.leave();
-          app.go('/');
-        }}>Leave</button
-      >
+      <button class="btn quiet" onclick={() => app.leaveTable()}>Leave</button>
     </div>
     {#if app.isHost}<NetStatus />{:else if !app.connected}<p class="status warn">Reconnecting to the host…</p>{/if}
   </section>
@@ -313,7 +315,7 @@
           <button class="btn small-btn" onclick={() => ctl.addBot()}>+ Add bot</button>
         {/if}
       </div>
-      <ul class="players" style:--row={ctl ? '16rem' : null}>
+      <ul class="players" style:--row={ctl ? '20rem' : null}>
         {#each lobby.seats as seat, i (seat.id)}
           <li
             class:me={i === mySeat}
@@ -338,6 +340,7 @@
               <!-- (you and the host: one tag, so a short name still fits on a phone) -->
               {#if i === mySeat}<em class="you">{seat.host ? 'you · host' : 'you'}</em>{:else if seat.host}<em>host</em>{/if}
               {#if seat.bot}<em>bot</em>{/if}
+              {#if !seat.connected && !seat.bot && !lobby.event}<em class="away">reconnecting…</em>{/if}
               {#if seat.screen}<em>table screen</em>{:else if seat.out && !ctl}<em>sitting out</em>{/if}
               {#if seat.id === lobby.captain}<em class="captain">runs the table</em>{/if}
             </span>
@@ -492,9 +495,7 @@
           >{/if}
       {/key}
     </div>
-    {#if game.config.options?.length || takeBackable}
-      <button class="btn" onclick={() => (settings = true)} aria-label="Settings">⚙ <span class="long">Settings</span></button>
-    {/if}
+    <button class="btn" onclick={() => (settings = true)} aria-label="Settings">⚙ <span class="long">Settings</span></button>
     {#if ctl}
       <button class="btn primary big" disabled={!!startError} onclick={deal}>Deal <span class="long">{game.config.name}</span></button>
     {:else}
@@ -506,6 +507,16 @@
 </main>
 
 <style>
+  .howto {
+    margin-top: 1rem;
+  }
+  .rules {
+    margin: 0.4rem 0 0;
+    padding-left: 1.1rem;
+    color: var(--ink-dim);
+    font-size: 0.88rem;
+    line-height: 1.45;
+  }
   .tourney p {
     margin: 0.3rem 0 0;
     color: var(--ink-dim);
@@ -522,7 +533,7 @@
   }
   @media (orientation: portrait), (max-width: 560px) {
     .lobby {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
       grid-auto-rows: min-content;
     }
   }
@@ -549,17 +560,39 @@
       scrollbar-width: none;
     }
   }
+  /* (a phone on its side: the QR code doesn't fit as well, so the buttons come first, not out of sight under it) */
+  @media (orientation: landscape) and (min-width: 561px) and (max-height: 500px) {
+    .invite .qr,
+    .invite > .small,
+    .invite > .status,
+    .invite > :global(.net) {
+      order: 1;
+    }
+    .invite .row {
+      flex-wrap: nowrap;
+    }
+    .invite .row .btn {
+      padding-inline: 0.8em;
+      font-size: 0.9rem;
+    }
+  }
   .code {
     display: flex;
     gap: 0.35rem;
   }
+  .code {
+    width: 100%;
+    justify-content: center;
+  }
   .code span {
-    width: 2.4rem;
+    /* (narrower rather than off the edge, with the text set large) */
+    flex: 0 1 2.4rem;
+    min-width: 0;
     height: 3.1rem;
     display: grid;
     place-items: center;
     font-family: var(--font-card);
-    font-size: 2rem;
+    font-size: min(2rem, 11vw);
     font-weight: 700;
     border-radius: 10px;
     background: var(--card-face);
@@ -621,7 +654,7 @@
     padding: 0;
     display: grid;
     /* (the host's rows carry In/Out and seat controls: give names room) */
-    grid-template-columns: repeat(auto-fill, minmax(var(--row, 13rem), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(var(--row, 13rem), 100%), 1fr));
     gap: 0.4rem;
   }
   .players li {
@@ -655,7 +688,10 @@
     min-width: 0;
     font-weight: 600;
     display: flex;
+    /* (the name first: its tags go on a line of their own when there isn't room beside it) */
+    flex-wrap: wrap;
     align-items: center;
+    column-gap: 0.25rem;
     white-space: nowrap;
   }
   .ptext {
@@ -671,7 +707,6 @@
     border: 1px solid var(--line);
     border-radius: 6px;
     padding: 0 0.25rem;
-    margin-left: 0.25rem;
     flex: none;
   }
   .pname em.you {

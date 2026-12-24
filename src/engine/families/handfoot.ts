@@ -53,6 +53,8 @@ type S = GameState<HandFootData>;
 const ROUNDS = 4;
 const MINIMUM = [50, 90, 120, 150];
 const PILE = 7;
+/** Cards taken from the discard pile: its top card and up to six under it. */
+const PILE_TAKEN = 7;
 const BONUS = { clean: 500, dirty: 300, wild: 1500 };
 const NEED = { clean: 2, dirty: 2, wild: 1 };
 
@@ -251,7 +253,8 @@ export function handFootFamily(config: GameConfig): GameModule<HandFootData> {
       assertRule(value >= min, `Your side's first meld must be worth ${min} this round — that's ${value}`);
     }
     // in the foot, keep a card to discard unless the side can go out
-    const left = ids(hand(s, seat)).length - cards.length;
+    // (taking the pile, up to six more of its cards come into the hand)
+    const left = ids(hand(s, seat)).length - cards.length + (top ? Math.min(PILE_TAKEN - 1, zone(s, 'discard').cards.length - 1) : 0);
     if (left < 2 && d.footTaken[seat])
       assertRule(
         sideCanGoOut(s, team, groups),
@@ -483,7 +486,7 @@ export function handFootFamily(config: GameConfig): GameModule<HandFootData> {
           applyMelds(s, seat, groups, top);
           // then the next six cards of the pile (seven in all) come into the hand
           const pile = ids(zone(s, 'discard'));
-          const taken = pile.slice(-6);
+          const taken = pile.slice(1 - PILE_TAKEN);
           moveCards(s, 'discard', `hand:${seat}`, taken);
           d.received[seat] = taken;
           sortHand(s, seat);

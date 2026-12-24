@@ -277,8 +277,9 @@ export function slapFamily(config: GameConfig): GameModule<SlapData> {
     // a wrong slap may have spent their last card: play moves on
     if (s.turn === seat && !count(s, seat)) {
       const next = nextWithCards(s, seat);
-      if (next === null) {
-        d.collect = d.last ?? seat;
+      if (next === null || next === d.challenge?.by) {
+        // nobody left to answer: the pile is the challenger's (or the last to turn a card up)
+        d.collect = d.challenge?.by ?? d.last ?? seat;
         s.turn = null;
       } else s.turn = next;
     }

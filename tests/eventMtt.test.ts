@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addEntrant, createEvent, standings, type EventState, type TableRound } from '../src/engine/events';
 import { Director, type DirectorSnapshot } from '../src/net/director';
-import { LocalTable } from '../src/net/director/tables';
+import { LocalTable, type TableLink } from '../src/net/director/tables';
 import type { HostSnapshot } from '../src/net/host';
 import './games';
 
@@ -69,6 +69,44 @@ describe('multi-table poker on one device', () => {
     expect(d.view.mtt).toMatchObject({ left: 1, of: 18 });
     d.close();
   }, 120_000);
+
+  it('a table’s “held”, said again after it was re-seated, isn’t taken for its new game’s', () => {
+    vi.useFakeTimers();
+    const e = botEvent(18, 6);
+    // (tables somewhere else, who only say what they're told to here)
+    const links: { round: number; table: number; link: TableLink }[] = [];
+    const quiet = (round: number, t: TableRound) => {
+      const link = { onNews: () => {}, idle: () => false, adjust: () => null, view: () => null, progress: () => null, snapshot: () => null, step: () => false };
+      for (const k of ['seat', 'hold', 'close', 'feature', 'compare', 'standInFor']) Object.assign(link, { [k]: () => {} });
+      links.push({ round, table: t.table, link: link as unknown as TableLink });
+      return links.at(-1)!.link;
+    };
+    const d = new Director({ event: e, code: 'BCDFGH', makeTable: quiet, keyFor: (m) => m, pause: null });
+    d.start();
+    const at = (table: number) => links.filter((x) => x.table === table).at(-1)!.link;
+    /** A hand at `table` in which its last `out` players lose everything to the first. */
+    const knockOut = (table: number, out: number) => {
+      const seats = e.rounds.at(-1)!.tables.find((t) => t.table === table)!.seats;
+      const before = seats.map((x) => e.mtt!.chips[x.entrant!]);
+      const lost = before.slice(-out).reduce((n, x) => n + x, 0);
+      const stacks = before.map((x, i) => (i === 0 ? x + lost : i >= seats.length - out ? 0 : x));
+      at(table).onNews({ kind: 'hand', report: { stacks, before } as never });
+    };
+    knockOut(1, 2);
+    const first = at(1);
+    first.onNews({ kind: 'held' });
+    at(2).onNews({ kind: 'held' });
+    expect(e.rounds).toHaveLength(2);
+    expect(at(1)).not.toBe(first);
+    // table 3 loses three: it and table 1 are to be evened, once both hands are over
+    knockOut(3, 3);
+    at(3).onNews({ kind: 'held' });
+    first.onNews({ kind: 'held' });
+    expect(e.rounds).toHaveLength(2);
+    at(1).onNews({ kind: 'held' });
+    expect(e.rounds).toHaveLength(3);
+    d.close();
+  });
 
   it('the director back after a reload while tables are held to be re-seated: they’re re-seated, and it plays on', () => {
     vi.useFakeTimers();

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { botView } from '../src/engine/botView';
 import { buildDeck } from '../src/engine/cards';
 import { describeShow, pegPoints, scoreHand } from '../src/engine/lib/cribbageScore';
 
@@ -257,6 +258,14 @@ describe('cribbage: counting your own hands (muggins)', () => {
     s.players[1].bot = true;
     crib.apply(s, 0, { type: 'count', amount: worth - 2 });
     expect(crib.bot!(s, 1)).toEqual({ type: 'muggins', amount: worth });
+  });
+
+  it('a bot checking a count sees the hand being counted, as everyone at the table does', () => {
+    const s = atShow();
+    s.players[1].bot = true;
+    crib.apply(s, 0, { type: 'count', amount: worth - 2 });
+    // (what the host gives a bot: its own seat's view)
+    expect(crib.bot!(botView(crib, s, 1).view, 1)).toEqual({ type: 'muggins', amount: worth });
   });
 
   it('in partnerships only the other side checks the count', () => {

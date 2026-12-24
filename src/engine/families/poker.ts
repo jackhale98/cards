@@ -284,8 +284,9 @@ export function pokerFamily(config: GameConfig): GameModule<PokerData> {
     }
     if (d.street === lastStreet) return showdown(s);
     if (draw) {
-      // nobody bet: the deal is thrown in and the pot stays for the next one
-      if (d.b.currentBet === 0 && !bet.bettingClosed(d.b)) return throwIn(s);
+      // nobody bet: the deal is thrown in and the pot stays for the next one (not when the ante took
+      // someone's last chips: they'd have no hand to win it back with, so it's drawn and shown)
+      if (d.b.currentBet === 0 && !live.some((i) => d.b.allIn[i])) return throwIn(s);
       s.phase = 'draw';
       s.turn = nextDrawer(s, d.button);
       return;
@@ -361,7 +362,10 @@ export function pokerFamily(config: GameConfig): GameModule<PokerData> {
     }
     let lines: string[] = [];
     const winners = new Set<number>();
-    const pots = bet.pots(d.b);
+    // a bet nobody could match in full: the rest of it goes back, it isn't won
+    const all = bet.pots(d.b);
+    const pots = all.filter((p) => p.eligible.length > 1);
+    for (const p of all) if (p.eligible.length === 1) collect(s, p.eligible[0], p.amount);
     const shares: number[][] = [];
     // chips carried from a thrown-in deal belong to the main pot
     if (d.carry && pots.length) pots[0].amount += d.carry;

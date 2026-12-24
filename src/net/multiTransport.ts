@@ -3,11 +3,11 @@ import type { Transport } from './transport';
 
 export interface NetworkStatus {
   /** Networks joined so far, with how many of their relays are reachable. */
-  networks: { kind: string; up: number; total: number; direct?: number }[];
+  networks: { kind: string; up: number; total: number; direct?: number; hosted?: boolean }[];
   peers: number;
 }
 
-type Sub = Transport & { relays?: () => { up: number; total: number; direct?: number } };
+type Sub = Transport & { relays?: () => { up: number; total: number; direct?: number; hosted?: boolean } };
 
 /**
  * Several transports used as one. Peer ids are namespaced by network (`nostr:abc`), messages to a
@@ -21,6 +21,7 @@ export class MultiTransport implements Transport {
   onMessage: Transport['onMessage'] = () => {};
   onPeerJoin: Transport['onPeerJoin'] = () => {};
   onPeerLeave: Transport['onPeerLeave'] = () => {};
+  onDoubt: NonNullable<Transport['onDoubt']> = () => {};
   private subs = new Map<string, Sub>();
   private peers = new Set<string>();
   private closed = false;
@@ -44,6 +45,11 @@ export class MultiTransport implements Transport {
       this.peers.delete(id(peer));
       this.onPeerLeave(id(peer));
     };
+    t.onDoubt = (peer) => this.onDoubt(id(peer));
+  }
+
+  check() {
+    for (const t of this.subs.values()) t.check?.();
   }
 
   vouch(peer: string): boolean | undefined {

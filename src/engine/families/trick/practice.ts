@@ -131,8 +131,10 @@ export function practiceActions(s: S, seat: number): ActionSpec[] {
 export function retryPractice(s: S, seat: number) {
   const p = s.data.practice;
   assertRule(!!p && s.phase === 'call' && !!p.notes[seat] && p.undo[seat] != null, 'Nothing to try again');
-  s.data.calls!.length = p!.undo[seat]!;
-  p!.notes[seat] = null;
+  const back = p!.undo[seat]!;
+  s.data.calls!.length = back;
+  // (a later call by another person goes with it: theirs to make again, once it's their turn)
+  p!.notes = p!.notes.map((note, i) => (p!.undo[i] != null && p!.undo[i]! >= back ? null : note));
   s.turn = seat;
   log(s, `${name(s, seat)} takes the call back to try again`, seat);
 }

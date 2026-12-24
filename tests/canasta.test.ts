@@ -48,6 +48,52 @@ describe('canasta play', () => {
     return s;
   }
 
+  const nines = ['9S', '9H', '9C', '9D', '9S#2', '9H#2', '9C#2'];
+
+  it('taking the pile counts its cards: two kings in hand can take a king from a big pile', () => {
+    const s = rig(['KS', 'KH'], ['4C', '5C', '6C', '8C', 'KD'], { melds: [{ team: 0, rank: 9, cards: nines.slice(0, 5) }] });
+    g.apply(s, 0, { type: 'takePile', cards: ['KS', 'KH'] });
+    expect(ids(s, 'hand:0')).toHaveLength(4);
+    // (one card under the king would leave a single card, and no canasta to go out with)
+    const small = rig(['KS', 'KH'], ['4C', 'KD'], { melds: [{ team: 0, rank: 9, cards: nines.slice(0, 5) }] });
+    expect(() => g.apply(small, 0, { type: 'takePile', cards: ['KS', 'KH'] })).toThrow(/go out/);
+  });
+
+  it('with the stock gone there’s always a move: a pile that can’t be taken needn’t be', () => {
+    const s = rig(['KS'], ['9D'], { melds: [{ team: 0, rank: 9, cards: nines.slice(0, 3) }] });
+    s.zones.deck.cards = [];
+    // (taking the 9 would leave one card, with no canasta to go out on: the hand can be ended instead)
+    expect(() => g.apply(structuredClone(s), 0, { type: 'takePile', cards: [] })).toThrow(/go out/);
+    expect(g.actions(s, 0).map((a) => a.type)).toContain('draw');
+    g.apply(s, 0, { type: 'draw' });
+    expect(s.phase).toBe('handOver');
+  });
+
+  it('with one card left there’s no asking to go out: a “no” would leave nothing to do', () => {
+    const s = rig(['KS'], ['4C'], { melds: [{ team: 0, rank: 9, cards: nines }] });
+    s.phase = 'play';
+    expect(g.actions(s, 0).map((a) => a.type)).not.toContain('ask');
+    s.zones['hand:0'].cards.push({ id: 'QS' });
+    expect(g.actions(s, 0).map((a) => a.type)).toContain('ask');
+  });
+
+  it('three players: partners’ melds put together may hold more than three wild cards, and still take natural ones', () => {
+    const s = g.setup(bots(3), 2, {});
+    for (const z of Object.values(s.zones)) z.cards = [];
+    s.zones['hand:0'].cards = ['KS#2', '4S', '5S'].map((id) => ({ id }));
+    s.zones['hand:1'].cards = ['4H', '5H'].map((id) => ({ id }));
+    s.zones['hand:2'].cards = ['4D', '5D'].map((id) => ({ id }));
+    s.zones.discard.cards = [{ id: '6S', up: true }];
+    const kings = ['KS', 'KH', '2S', '2H', '2C', 'KC', 'KD', '2D', '2S#2'];
+    Object.assign(s.data, { melds: [{ team: 0, rank: 13, cards: kings }], sides: [[0, 2], [1], []], red3: [[], [], []] });
+    s.phase = 'play';
+    s.turn = 0;
+    g.apply(s, 0, { type: 'meld', cards: ['KS#2'] });
+    expect(s.data.melds[0].cards).toHaveLength(10);
+    s.zones['hand:0'].cards.push({ id: '2H#2' });
+    expect(() => g.apply(s, 0, { type: 'meld', cards: ['2H#2'] })).toThrow();
+  });
+
   it('enforces the first meld minimum, which several melds can make up together', () => {
     const s = rig(['KS', 'KH', 'KD', '5C', '5D', '5H', 'AS', 'AH', 'AD', '4D'], ['8C']);
     g.apply(s, 0, { type: 'draw' });

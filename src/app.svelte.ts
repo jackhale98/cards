@@ -4,7 +4,7 @@ import { newBackupKey, open as openBackup } from './net/backup';
 import { workerBrain, type Brain } from './net/brain';
 import { workerSolver } from './net/solver';
 import { Client } from './net/client';
-import { loadRules } from './games';
+import { getGame, loadRules } from './games';
 import type { Host, HostSnapshot } from './net/host';
 import {
   AVATAR_COLORS,
@@ -23,15 +23,21 @@ import type { Events } from './event.svelte';
 import type { MultiTransport, NetworkStatus } from './net/multiTransport';
 import type { LocalTransport } from './net/localTransport';
 import type { RelayTransport } from './net/relayTransport';
+import { closeTopDialog } from './ui/dialog';
 import { noteGames } from './ui/record';
 import { createTransport, eventRooms, FALLBACK_AFTER_MS, RELAY_GRACE_MS, type TransportKind } from './net/transport';
 
 /** The host's table is saved this long after a change (and at once when the page is hidden). */
 const SAVE_AFTER_MS = 800;
-/** A guest that has lost the host for this long rebuilds its connection from scratch. */
+/** A host out of reach of the relay this long, with everyone gone at once, is told it's offline. */
+const OFFLINE_AFTER_MS = 3000;
+/** Without our relay (which mends its own connection), a guest that has lost the host for this long rebuilds it from scratch. */
 const REJOIN_AFTER_MS = 8000;
 /** A host gone this long can be taken over by a player (the relay itself waits 20s). */
 export const TAKEOVER_OFFER_MS = 25_000;
+/** Taking over keeps asking this long (the answer lost on a bad connection, the relay still waiting to be sure the host has gone). */
+const TAKEOVER_TRY_MS = 60_000;
+const TAKEOVER_AGAIN_MS = 2500;
 
 export type Route =
   | { name: 'home'; code?: string }
@@ -155,7 +161,13 @@ interface HeldSeat {
   cid: string;
   key: string;
   at: number;
+  /** We were really at this table (not just a code that was typed). */
+  sat?: true;
+  /** A tournament's table: its phone finds its way back through the director. */
+  event?: true;
 }
+/** The home screen offers the way back to a table this long after we were last there. */
+const WAY_BACK_MS = 3 * 3600_000;
 const HELD_FOR_MS = 12 * 3600_000;
 function heldSeats(): Record<string, HeldSeat> {
   try {
@@ -167,15 +179,42 @@ function heldSeats(): Record<string, HeldSeat> {
     return {};
   }
 }
-function rememberSeat(code: string, cid: string, key: string) {
+function rememberSeat(code: string, cid: string, key: string, more: Pick<HeldSeat, 'sat' | 'event'> = {}) {
   const all = heldSeats();
-  all[code] = { cid, key, at: Date.now() };
+  all[code] = { ...(all[code]?.cid === cid ? all[code] : {}), ...more, cid, key, at: Date.now() };
   // (the latest few tables are plenty)
   const keep = Object.entries(all)
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, 8);
   store.set('cards.seats', JSON.stringify(Object.fromEntries(keep)));
 }
+
+/** The table's gone (closed, or we were taken off it): no seat to go back to. */
+function forgetSeat(code: string | null) {
+  const all = heldSeats();
+  if (!code || !all[code]) return;
+  delete all[code];
+  store.set('cards.seats', JSON.stringify(all));
+}
+
+/** The table this tab is opening (until it's saved), so reloading a page that couldn't finish opens it again. */
+const opening = {
+  get(): string | null {
+    try {
+      return sessionStorage.getItem('cards.opening');
+    } catch {
+      return null;
+    }
+  },
+  set(code: string | null) {
+    try {
+      if (code) sessionStorage.setItem('cards.opening', code);
+      else sessionStorage.removeItem('cards.opening');
+    } catch {
+      /* private mode */
+    }
+  },
+};
 
 /** Per-tab client id: survives a reload (so you keep your seat) but differs between tabs. */
 function clientId(): string {
@@ -266,6 +305,10 @@ interface SavedHost {
   hostKey?: string;
   snap: HostSnapshot;
   at: number;
+  /** The key its backups are sealed with and the token that goes with them: kept over a reload, so the ones players hold stay good. */
+  escrow?: { key: string; token: string };
+  /** Taken over from a host that had gone, and not hosted here yet (its seats are still as that host left them). */
+  takeover?: true;
 }
 
 class App {
@@ -307,6 +350,12 @@ class App {
   isHost = $state(false);
   /** This device is opening its own table (its screen says so, not "Finding table"). */
   starting = $state(false);
+  /** …and couldn't (its code didn't download, say). */
+  openFailed = $state(false);
+  /** Asking whether to hand the table on or close it (see leaveTable). */
+  leaving = $state(false);
+  /** The code last typed on the home screen: still there if the table wasn't found. */
+  typedCode = '';
   connected = $state(false);
   toast = $state<{ text: string; id: number } | null>(null);
   /** Host → player round-trip times by seat (ms; host 0, bots/unknown null). */
@@ -369,10 +418,24 @@ class App {
   /** When we lost the host (kept through reconnect attempts, unlike lostSince). */
   private hostGoneSince = 0;
   takingOver = $state(false);
+  /** The host has been gone a while (or: it's our own connection that's down). */
+  hostGone = $state(false);
+  offline = $state(false);
+  /** A move we made hasn't reached the host yet. */
+  sending = $state(false);
+  /** Our claim on the table while taking it over: the same however many times we have to ask. */
+  private takeoverKey: { code: string; key: string } | null = null;
+  /** Backups of this table that players hold were sealed with these (see SavedHost.escrow). */
+  private escrow: { key: string; token: string } | null = null;
 
   constructor() {
     addEventListener('hashchange', () => {
-      this.route = parseHash();
+      const ours = this.going === location.hash;
+      this.going = null;
+      const to = parseHash();
+      if (!ours && this.staysPut(to)) return;
+      this.leaving = false;
+      this.route = to;
       void this.sync();
     });
     holdIdentity(this.cid);
@@ -431,7 +494,46 @@ class App {
   }
 
   go(hash: string) {
+    this.going = `#${hash}`;
+    if (location.hash === this.going) this.going = null;
     location.hash = hash;
+  }
+  /** Where `go` is taking us (null: the address changed some other way, as the browser's Back does). */
+  private going: string | null = null;
+
+  /**
+   * The browser's Back at a table (a swipe from the edge of the screen, easily done by accident).
+   * It closes whatever sheet is open; and a host with people at the table is asked first, as
+   * leaving closes it. True: we stay, with the address put back.
+   */
+  private staysPut(to: Route): boolean {
+    const at = this.route;
+    if (at.name !== 'room' || !this.view) return false;
+    // (somewhere else asked for: another table's code or invite, a TV's screen. This table's own
+    // invite isn't: it's where Back leads for everyone who came by it)
+    if (to.name === 'tv' || to.name === 'display' || ('code' in to && to.code && to.code !== at.code && to.name !== 'event')) return false;
+    if (!closeTopDialog()) {
+      if (!this.hasGuests) return false;
+      this.leaving = true;
+    }
+    history.pushState(null, '', `#/room/${at.code}`);
+    return true;
+  }
+
+  /** Leave the table: at once, or, hosting others, asking first who carries it on. */
+  leaveTable() {
+    if (this.hasGuests) this.leaving = true;
+    else this.quit();
+  }
+
+  /** The table this device was last at, to go back to from the home screen (null: none, or it's closed). */
+  get wayBack(): string | null {
+    const last = Object.entries(heldSeats())
+      .filter(([, s]) => s.sat && !s.event && Date.now() - s.at < WAY_BACK_MS)
+      .sort((a, b) => b[1].at - a[1].at)[0];
+    // (hosted from here: that's "Resume your table")
+    const saved = this.savedHost;
+    return last && !(saved?.code === last[0] && saved.cid === last[1].cid) ? last[0] : null;
   }
 
   /** Bring connections in line with the current route. */
@@ -443,7 +545,10 @@ class App {
     if (r.name !== 'event' && r.name !== 'room') this.events?.closePhone();
     if (r.name !== 'standby') this.events?.closeStandby();
     if (!(r.name === 'display' && event)) this.events?.closeScreen();
-    if (r.name === 'home' || r.name === 'tv' || event) this.leave(false);
+    if (r.name === 'home' || r.name === 'tv' || event) {
+      this.leave(false);
+      opening.set(null);
+    }
     if (r.name === 'event') return (await this.loadEvents()).openPhone(r.code);
     if (r.name === 'standby') return (await this.loadEvents()).openStandby(r.code, r.token);
     if (r.name === 'direct') {
@@ -457,10 +562,12 @@ class App {
     this.currentCode = r.code;
     const saved = this.savedHost;
     const resume = saved?.code === r.code ? saved.snap : undefined;
-    if (r.name === 'room' && this.pendingHostCode === r.code) {
+    // (a table this tab was opening when it was reloaded, before there was anything to save)
+    if (r.name === 'room' && (this.pendingHostCode === r.code || (!resume && opening.get() === r.code))) {
       this.pendingHostCode = null;
-      await this.startHost(r.code, resume, { resuming: !!resume });
-    } else if (r.name === 'room' && resume && saved?.cid === this.cid) await this.startHost(r.code, resume, { resuming: true });
+      await this.startHost(r.code, resume, resume && saved?.takeover ? { takeover: true } : { resuming: !!resume });
+    } else if (r.name === 'room' && resume && saved?.cid === this.cid)
+      await this.startHost(r.code, resume, saved.takeover ? { takeover: true } : { resuming: true });
     else await this.startClient(r.code, r.name === 'display');
   }
 
@@ -504,11 +611,14 @@ class App {
     const from = this.currentCode;
     if (!this.host || !parent || !from) return;
     this.host.goBack();
+    this.goingBack = true;
     this.returning = { to: parent, from, night: this.view?.lobby.night ?? { games: [] } };
     this.forgetSaved();
     // (a moment for the message to reach everyone before this table closes)
     setTimeout(() => this.go(`/room/${parent}`), 400);
   }
+
+  private goingBack = false;
 
   /** The card back and cloth this device last chose as host: new tables start with them. */
   get savedLook(): { back: string; cloth: string } | null {
@@ -599,6 +709,7 @@ class App {
     this.forgetSaved();
     const code = makeRoomCode();
     this.pendingHostCode = code;
+    opening.set(code);
     this.go(`/room/${code}`);
   }
 
@@ -627,10 +738,16 @@ class App {
 
   private async startHost(code: string, restore?: HostSnapshot, how: { resuming?: boolean; takeover?: boolean } = {}) {
     this.starting = true;
+    this.openFailed = false;
     try {
       await this.openHost(code, restore, how);
+    } catch (e) {
+      console.warn('Couldn’t open the table', e);
     } finally {
-      this.starting = false;
+      if (this.currentCode === code) {
+        this.starting = false;
+        this.openFailed = !this.host;
+      }
     }
   }
 
@@ -642,6 +759,8 @@ class App {
     if (this.currentCode !== code) return;
     // a table we were hosting that someone else now hosts (they took over while we were gone): join
     // it. (A brand-new table whose code turns out to be in use moves to a new code instead.)
+    const kept = saved?.code === code ? saved.escrow : undefined;
+    this.escrow = kept ?? null;
     const seatId = saved?.cid;
     const seatKeyThen = saved?.key;
     const onTaken = () =>
@@ -650,7 +769,7 @@ class App {
         : this.codeTaken(code);
     // (the table opens without waiting for the connection to everyone else: it's attached below,
     // when it's ready, so a slow network never holds up the host's own screen)
-    const joining = createTransport(this.net, code, 'host', { key: hostKey(), onTaken }).catch((e) => {
+    const joining = createTransport(this.net, code, 'host', { key: hostKey(), onTaken, onMoved: () => this.openElsewhere(code) }).catch((e) => {
       console.warn('Network unavailable, hosting offline', e);
       return null;
     });
@@ -661,7 +780,6 @@ class App {
       try {
         await loadRules(restore.state.game);
       } catch {
-        this.say('Couldn’t load the rules for this game — check your connection');
         return gone();
       }
       if (this.currentCode !== code) return gone();
@@ -698,7 +816,18 @@ class App {
     // once when the page is hidden or closed)
     host.onPersist = (snap) =>
       this.saveSoon(host, () =>
-        store.set('cards.host', JSON.stringify({ code, cid: this.cid, key: seatKey(), hostKey: hostKey(), snap, at: Date.now() } satisfies SavedHost)),
+        store.set(
+          'cards.host',
+          JSON.stringify({
+            code,
+            cid: this.cid,
+            key: seatKey(),
+            hostKey: hostKey(),
+            snap,
+            at: Date.now(),
+            ...(this.escrow ? { escrow: this.escrow } : {}),
+          } satisfies SavedHost),
+        ),
       );
     this.host = host;
     // (development builds: browser tests drive this seat with a bot's moves)
@@ -745,10 +874,19 @@ class App {
       // key. (Testing in one browser, a tournament's table leaves it with the stand-in for the
       // relay, so its director can take it over: see LocalTransport.deposit)
       const relay = this.transport.network<RelayTransport>('relay') ?? (host.lobby.event ? this.transport.network<LocalTransport>('local') : undefined);
-      const backupKey = relay ? newBackupKey() : undefined;
-      const takeoverToken = relay ? newBackupKey() : undefined;
-      if (relay && backupKey) void relay.deposit(backupKey, takeoverToken!);
-      host.attach(this.transport, { backupKey, takeoverToken });
+      // (after a reload, the same key: the backups players hold already can still be opened)
+      const mine = relay ? (kept && !how.takeover ? kept : { key: newBackupKey(), token: newBackupKey() }) : null;
+      this.escrow = mine;
+      let onFirst: (() => void) | undefined;
+      if (relay && mine) {
+        // just taken over: players hold the last host's backups until ours reach them, so its key
+        // stays with the relay till then (were we to drop out too, one of them could still carry on)
+        if (how.takeover && kept) {
+          void relay.deposit(kept.key, kept.token);
+          onFirst = () => void relay.deposit(mine.key, mine.token);
+        } else void relay.deposit(mine.key, mine.token);
+      }
+      host.attach(this.transport, { backupKey: mine?.key, takeoverToken: mine?.token, onFirst });
       host.broadcast();
     }
     this.startWatching();
@@ -769,6 +907,7 @@ class App {
       if (held?.cid === this.cid) key = held.key;
       rememberSeat(code, this.cid, key);
     }
+    let seen = false;
     const joined = await createTransport(this.net, code, 'guest');
     // the route may have changed while we were connecting
     if (this.currentCode !== code) return joined.transport.leave();
@@ -778,6 +917,10 @@ class App {
     client.onView = (v) => {
       this.showView(v);
       this.noteRecord(v);
+      if (seen) return;
+      seen = true;
+      this.typedCode = '';
+      if (!display && v.lobby.seats.some((s) => s.id === this.cid)) rememberSeat(code, this.cid, key, { sat: true, ...(v.lobby.event ? { event: true } : {}) });
     };
     client.onError = (m) => this.say(m);
     client.onPings = (p) => (this.pings = p);
@@ -791,11 +934,34 @@ class App {
       this.connected = c;
       this.lostSince = c ? 0 : Date.now();
       if (c) {
-        this.canTakeOver = false;
+        this.canTakeOver = this.hostGone = false;
         this.hostGoneSince = 0;
+        this.takeoverKey = null;
       } else this.hostGoneSince ||= Date.now();
     };
-    client.onBackup = (b) => store.set('cards.backup', JSON.stringify({ code, ...b }));
+    client.onBackup = (b) => {
+      store.set('cards.backup', JSON.stringify({ code, ...b }));
+      void this.readyToHost();
+    };
+    client.onSending = (s) => (this.sending = s);
+    client.onRemoved = () => {
+      if (this.client !== client) return;
+      this.say('The host took you off the table');
+      forgetSeat(code);
+      this.go('/');
+    };
+    client.onLeaving = (to) => {
+      if (this.client !== client) return;
+      if (to === this.cid) {
+        this.say('The host is leaving — your phone is taking over');
+        void this.takeOver(true);
+      } else if (to) this.say(`The host is leaving — ${this.view?.lobby.seats.find((s) => s.id === to)?.name ?? 'someone else'} is taking over`);
+      else {
+        this.say('The host closed the table');
+        forgetSeat(code);
+        this.go('/');
+      }
+    };
     client.onMove = (m) => this.moveTable(m);
     if (this.returning?.to === code) client.returning = this.returning;
     this.client = client;
@@ -826,28 +992,31 @@ class App {
       this.keepEventLink();
       if (this.host) {
         const relay = this.netStatus?.networks.find((n) => n.kind === 'relay');
-        if (!relay || !this.addAll) return;
-        if (relay.up) relayDownSince = 0;
-        else if (!relayDownSince) relayDownSince = Date.now();
-        else if (Date.now() - relayDownSince > RELAY_GRACE_MS) {
+        if (!relay || relay.up) relayDownSince = 0;
+        else relayDownSince ||= Date.now();
+        // (our own connection down, not everyone else's: they're all gone at once, and we can't reach the relay)
+        const others = this.view?.lobby.seats.filter((s) => !s.bot && !s.host && !s.screen) ?? [];
+        this.offline = !!relayDownSince && Date.now() - relayDownSince > OFFLINE_AFTER_MS && others.length > 0 && !others.some((s) => s.connected);
+        if (this.addAll && relayDownSince && Date.now() - relayDownSince > RELAY_GRACE_MS) {
           void this.addAll();
           this.addAll = null; // once opened, the backups stay up for the rest of the session
         }
         return;
       }
       const client = this.client;
+      const relay = this.netStatus?.networks.find((n) => n.kind === 'relay');
+      this.offline = !!relay && !this.netStatus!.networks.some((n) => n.up);
       if (!client || client.connected) return;
       if (Date.now() - lastFallback > FALLBACK_AFTER_MS && this.addNext) {
         lastFallback = Date.now();
         void this.addNext();
       }
-      if (this.view && this.lostSince && Date.now() - this.lostSince > REJOIN_AFTER_MS) void this.rejoin();
-      this.canTakeOver =
-        !!this.view &&
-        this.view.you >= 0 &&
-        !!this.hostGoneSince &&
-        Date.now() - this.hostGoneSince > TAKEOVER_OFFER_MS &&
-        !!this.savedBackup(this.currentCode);
+      if (this.view && !relay && this.lostSince && Date.now() - this.lostSince > REJOIN_AFTER_MS) void this.rejoin();
+      // (our own connection down says nothing about the host: count from when it's back)
+      if (this.offline) this.hostGoneSince = Date.now();
+      this.hostGone = !!this.view && !!this.hostGoneSince && Date.now() - this.hostGoneSince > TAKEOVER_OFFER_MS;
+      // (in the lobby too, and sitting out: whoever has a place at the table)
+      this.canTakeOver = this.hostGone && !!this.view?.lobby.seats.some((s) => s.id === this.cid) && !!this.savedBackup(this.currentCode);
     }, 2000);
   }
 
@@ -862,34 +1031,73 @@ class App {
   }
 
   /**
+   * We hold a backup, so we may have to host: fetch what hosting needs now, while there's a
+   * connection (it's kept on the phone from then on). A takeover on a bad one can't wait for it.
+   */
+  private async readyToHost(): Promise<boolean> {
+    const game = this.view?.state?.game ?? this.view?.lobby.gameId;
+    if (!game || this.readyFor === game) return true;
+    try {
+      await Promise.all([import('./net/host'), loadRules(game)]);
+      this.readyFor = game;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  private readyFor: string | null = null;
+
+  /**
    * The host has gone: take over its table. The relay hands us the key to the backup we hold (and
    * the table's code) once the host has been away a while; we open it and host from there, with
-   * everyone keeping their seats. Bots keep playing; the old host can rejoin as a player.
+   * everyone keeping their seats. Bots keep playing; the old host can rejoin as a player. Asks
+   * until it's answered (or the host is back, or someone else is hosting): on a bad connection
+   * the first answer may never arrive, and the relay gives the same one again. `handed`: the host
+   * is handing the table to us, and may take a moment to go.
    */
-  async takeOver() {
+  async takeOver(handed = false) {
     const code = this.currentCode;
-    const backup = this.savedBackup(code);
-    const relay = this.transport?.network<RelayTransport>('relay');
-    if (!code || !backup || !relay || this.isHost || this.takingOver) return;
+    if (!code || this.isHost || this.takingOver) return;
     this.takingOver = true;
     try {
-      const res = await relay.takeover(hostKey(true), backup.token);
-      if (!res.key) {
-        const why: Record<string, string> = {
-          'host-here': 'The host is back — hang on, reconnecting',
-          'too-soon': 'The host only just dropped — give it a few more seconds',
-          'no-backup': 'Someone else is already taking over',
-          'not-a-player': 'Only players at this table can take it over',
-          offline: 'Couldn’t reach the Lamplight relay — check your connection',
-        };
-        this.say(why[res.error ?? ''] ?? 'Couldn’t take over the table');
-        return;
+      // everything hosting needs first: once the table is ours there's no going back for it
+      if (!(await this.readyToHost())) return this.say('Couldn’t load what hosting needs — check your connection and try again');
+      if (this.takeoverKey?.code !== code) this.takeoverKey = { code, key: hostKey(true) };
+      const { key: claim } = this.takeoverKey;
+      const from = this.client;
+      let res: { key?: string; error?: string } = {};
+      let backup: ReturnType<App['savedBackup']> = null;
+      for (const until = Date.now() + TAKEOVER_TRY_MS; ;) {
+        backup = this.savedBackup(code);
+        const relay = this.transport?.network<RelayTransport>('relay');
+        if (!backup || !relay) return this.say('This phone has no backup of the table to carry on from');
+        res = await relay.takeover(claim, backup.token);
+        if (this.currentCode !== code || this.client !== from) return;
+        if (res.key) break;
+        if (res.error === 'not-a-player' || res.error === 'bad-request' || Date.now() > until) {
+          const why: Record<string, string> = {
+            'host-here': 'The host is still there — hang on, reconnecting',
+            'not-a-player': 'Only players at this table can take it over',
+            offline: 'Couldn’t reach the Lamplight relay — check your connection',
+          };
+          return this.say(why[res.error ?? ''] ?? 'Couldn’t take over the table');
+        }
+        if (res.error === 'offline') relay.check();
+        await new Promise((r) => setTimeout(r, TAKEOVER_AGAIN_MS));
+        if (this.currentCode !== code || this.client !== from) return;
+        // (the host is back, or someone else is hosting: nothing to take)
+        if (this.connected && !handed) return;
       }
-      const snap = await openBackup(backup.blob, res.key);
+      const snap = await openBackup<HostSnapshot>(backup.blob, res.key);
+      // (kept at once: should this phone reload now, it carries on taking over from here)
+      const escrow = backup.token ? { escrow: { key: res.key, token: backup.token } } : {};
+      const saved: SavedHost = { code, cid: this.cid, key: seatKey(), hostKey: claim, snap, at: Date.now(), ...escrow, takeover: true };
+      store.set('cards.host', JSON.stringify(saved));
       this.client?.close();
       this.client = null;
       this.transport = null;
-      this.canTakeOver = false;
+      this.canTakeOver = this.hostGone = this.sending = false;
+      this.takeoverKey = null;
       store.set('cards.backup', null);
       await this.startHost(code, snap, { takeover: true });
       this.say('You’re hosting the table now');
@@ -899,6 +1107,61 @@ class App {
     } finally {
       this.takingOver = false;
     }
+  }
+
+  /** Who'd host if we left now (null: nobody could, or we don't host). */
+  get heir(): { id: string; name: string } | null {
+    return this.host && this.transport?.network('relay') ? this.host.heir : null;
+  }
+
+  /** We host, and other people are here (leaving takes a decision: hand the table on, or close it). */
+  get hasGuests(): boolean {
+    return !!this.host && !this.view?.lobby.event && !!this.view?.lobby.seats.some((s) => !s.bot && !s.host && s.connected);
+  }
+
+  /** Host only: leave, and the table carries on at someone else's phone. */
+  async handOver() {
+    const host = this.host;
+    const heir = this.heir;
+    if (!host || !heir) return;
+    const relay = this.transport?.network<RelayTransport>('relay');
+    // (the key to this backup, with the relay before they ask for it: see openHost, onFirst)
+    if (relay && this.escrow) await relay.deposit(this.escrow.key, this.escrow.token);
+    if (!(await host.handOver(heir.id))) return this.say(`Couldn’t reach ${heir.name}’s phone — try again`);
+    relay?.release();
+    this.forgetSaved();
+    // (their seat's still theirs, at the table that carries on)
+    if (this.currentCode) rememberSeat(this.currentCode, this.cid, seatKey(), { sat: true });
+    // (a moment for it all to get away before this table closes)
+    setTimeout(() => this.host === host && this.go('/'), 400);
+  }
+
+  /** Leave the table on purpose (the host: closing it for everyone, who are told). */
+  quit() {
+    const host = this.host;
+    // (a tournament's table carries on without this phone: its director sees to it)
+    if (!host || host.lobby.event) {
+      this.leave();
+      return this.go('/');
+    }
+    host.sayClosed();
+    this.forgetSaved();
+    setTimeout(() => {
+      if (this.host !== host) return;
+      this.leave();
+      this.go('/');
+    }, 200);
+  }
+
+  /** The table we host has been opened on another page of this device (a second tab): it's hosted there now, from the same save. */
+  private openElsewhere(code: string) {
+    if (this.currentCode !== code || !this.isHost) return;
+    // (that page saves the table from here on)
+    if (this.host) this.host.onPersist = () => {};
+    this.pendingSave = null;
+    this.leave(false);
+    this.say('This table is open in another tab');
+    this.go('/');
   }
 
   /** We came back to host a table that a player has taken over meanwhile: join it as a player. */
@@ -935,6 +1198,7 @@ class App {
   /** Forget the table this device was hosting (and any save of it still to come). */
   private forgetSaved() {
     this.pendingSave = null;
+    opening.set(null);
     store.set('cards.host', null);
   }
   /** Write the table now (if it's still this device's table: leaving or handing it on drops the save). */
@@ -1050,7 +1314,8 @@ class App {
     if (this.host) {
       const err = this.host.act(this.cid, a);
       if (err) this.say(err);
-    } else this.client?.act(a);
+      // (a real-time game's moves aren't sent again: a slap a few seconds late is no slap)
+    } else this.client?.act(a, !!this.view?.state && getGame(this.view.state.game).realtime);
   }
 
   say(text: string) {
@@ -1061,9 +1326,14 @@ class App {
     if (this.watch) clearInterval(this.watch);
     this.watch = null;
     this.events?.closeUplink();
-    this.host?.close();
-    this.client?.close();
+    // (everyone's been sent back to the table this one split off from: it stays up a little, for any who didn't hear)
+    if (this.goingBack && this.host) this.host.retire();
+    else this.host?.close();
+    this.goingBack = false;
+    this.client?.leave();
     this.transport = null;
+    this.escrow = null;
+    this.takeoverKey = null;
     this.addNext = null;
     this.addAll = null;
     this.netStatus = null;
@@ -1081,7 +1351,8 @@ class App {
     this.isHost = false;
     this.currentCode = null;
     this.hostGoneSince = 0;
-    this.canTakeOver = false;
+    this.canTakeOver = this.hostGone = this.offline = this.sending = false;
+    this.starting = this.openFailed = this.leaving = false;
   }
 }
 

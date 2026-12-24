@@ -120,8 +120,9 @@ export function streetComplete(b: BettingState): boolean {
   if (players.length <= 1) return true;
   const actors = players.filter((i) => !b.allIn[i]);
   if (actors.length === 0) return true;
-  // a lone player with chips has nobody to bet against once they've matched the bet
-  if (actors.length === 1) return b.bets[actors[0]] >= b.currentBet;
+  // a lone player with chips has nobody to bet against once they've matched the others (whose bet may
+  // be less than the bet to call: a big blind posted with too few chips)
+  if (actors.length === 1) return b.bets[actors[0]] >= Math.max(...players.filter((i) => i !== actors[0]).map((i) => b.bets[i]));
   return actors.every((i) => b.acted[i] && b.bets[i] === b.currentBet);
 }
 

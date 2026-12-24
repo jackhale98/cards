@@ -65,6 +65,14 @@ describe('hand and foot (pagat)', () => {
     expect(s.phase).toBe('play');
   });
 
+  it('in the foot, taking the pile counts the cards that come with it', () => {
+    const s = rig(['KH', 'KS', '5D'], { pile: ['4C', '6C', '7C', '8C', 'KD'], phase: 'draw' });
+    s.data.footTaken[0] = true;
+    s.data.melds = [{ team: 0, rank: 9, cards: ['9H', '9S', '9C'] }];
+    g.apply(s, 0, { type: 'takePile', cards: ['KH', 'KS'] });
+    expect(ids(s, 'hand:0')).toHaveLength(5);
+  });
+
   it('a finished pile is squared up: a red card on top when clean, a black one when dirty', () => {
     const s = rig(['5H', '5S', '5C', '4D']);
     const pile = (rank: number, cards: string[]) => ({ team: 0, rank, cards });

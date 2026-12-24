@@ -10,7 +10,7 @@ import { cleanAvatar, makeRoomCode, type Msg } from '../protocol';
 import type { Transport } from '../transport';
 import type { Registry } from './registry';
 import { Pacer } from './pacer';
-import { RemoteTable, type RemoteDesk } from './remote';
+import { RemoteTable, type RemoteDesk, type SavedRemote } from './remote';
 import { ALIVE_EVERY_MS, type Escrow } from './standby';
 
 /**
@@ -83,7 +83,7 @@ interface Room {
 export interface DeskSaved {
   rooms: string[];
   /** Each table on a phone: its round, its room and who hosts it (who was asked before). */
-  tables: Record<number, { round: number; room: string; hostCid: string; tried: string[] }>;
+  tables: Record<number, SavedRemote & { round: number }>;
   show?: BoardShow;
 }
 
@@ -116,6 +116,8 @@ export class Desk implements RemoteDesk {
       backup?: { key: string; token: string; escrow: Escrow };
       /** A standby has linked up (and wants a copy). */
       onStandby?: () => void;
+      /** Another device directs the tournament now (a standby took over), or, `mine`, another page of this one. */
+      onTaken?: (mine: boolean) => void;
       /** The relay's escrow, and this director's claim on rooms there (`open` makes them with it): a quiet table is taken over with them. */
       takeover?: { escrow: Escrow; hostKey: string };
     },
@@ -135,6 +137,10 @@ export class Desk implements RemoteDesk {
     const transport = this.o.open(code);
     const room: Room = { code, transport, peers: new Map(), out: new Pacer(transport) };
     this.rooms.set(code, room);
+    // (the event's own room is the tournament: whoever hosts it, directs. Two at it would each
+    // seat rounds and take over tables)
+    if (code === this.o.code && 'onTaken' in transport)
+      Object.assign(transport, { onTaken: () => this.closed || this.o.onTaken?.(false), onMoved: () => this.closed || this.o.onTaken?.(true) });
     if (this.o.backup) this.o.backup.escrow.deposit(code, room.transport, this.o.backup.key, this.o.backup.token);
     room.transport.onPeerJoin = (peer) => {
       room.peers.set(peer, room.peers.get(peer) ?? { kind: 'new' });
@@ -142,7 +148,7 @@ export class Desk implements RemoteDesk {
     };
     room.transport.onPeerLeave = (peer) => {
       const p = room.peers.get(peer);
-      p?.table?.detach();
+      p?.table?.detach(peer);
       room.peers.delete(peer);
       // (a phone gone: the director's screen says so)
       if (p?.kind === 'player' || p?.kind === 'table') this.o.onChange?.();
@@ -212,7 +218,11 @@ export class Desk implements RemoteDesk {
         if (p.kind !== 'player') return;
         p.quiet = msg.on === true;
         delete p.sent;
-        if (!p.quiet) this.sendBoard(room, peer, p, this.phoneBoard());
+        if (!p.quiet) {
+          this.sendBoard(room, peer, p, this.phoneBoard());
+          const move = p.cid && this.moveFor(p.cid);
+          if (move) this.send(room, peer, { t: 'evMove', move });
+        }
         return;
       case 'evResync':
         // (once a second at most: each is a whole board)
@@ -363,6 +373,8 @@ export class Desk implements RemoteDesk {
     const last = this.remotes.get(t.table);
     if (last) this.retired.add(last);
     this.remotes.set(t.table, r);
+    // (back before its host had ever linked up: it still has a while to, before another player is asked)
+    if (r.room && !r.linkedUp) this.awaitHost(r);
     return r;
   }
 
@@ -385,11 +397,18 @@ export class Desk implements RemoteDesk {
       const secret = this.o.registry.secretOf(cid);
       if (secret) this.deliver(cid, signMove(secret, { event: this.o.code, round: t.round, table: t.table, room: t.room, host: cid === host }));
     }
-    // (a host that never links up: the table goes to another of its players. One that linked up and
-    // then dropped is playing there: it's taken over here if it stays quiet, see adopt)
+    this.awaitHost(t);
+  }
+
+  /**
+   * A host that never links up: the table goes to another of its players. (One that linked up and
+   * then dropped is playing there: it's taken over here if it stays quiet, see adopt.)
+   */
+  private awaitHost(t: RemoteTable) {
+    const room = t.room;
     const timer = setTimeout(() => {
       this.timers.delete(timer);
-      if (t.heardAt < t.placedAt && this.remotes.get(t.table) === t && !this.closed) this.place(t);
+      if (!t.linkedUp && t.room === room && this.remotes.get(t.table) === t && !this.closed) this.place(t);
     }, LINK_WAIT_MS);
     this.timers.add(timer);
   }
@@ -430,8 +449,9 @@ export class Desk implements RemoteDesk {
     try {
       const got = await how.escrow.takeover(t.room, how.hostKey, backup.token);
       if (!got.key) {
-        // (a player at the table took it over first, or will: its new host links up with a backup of its own)
-        if ((got.error === 'no-backup' || got.error === 'not-a-player') && t.backup === backup) t.backup = null;
+        // (a player at the table has taken it over: its new host links up with a backup of its own.
+        // One who has only asked for it, `no-backup`, may never come: this one's kept, to try again)
+        if (got.error === 'not-a-player' && t.backup === backup) t.backup = null;
         return;
       }
       const snap = await open<HostSnapshot>(backup.blob, got.key);
@@ -451,9 +471,20 @@ export class Desk implements RemoteDesk {
    * the tables' hosts hear their own last: a host follows its move at once, closing its table, so
    * the moves it passes on to its players must be on their way first.
    */
-  private deliver(cid: string, move: SignedMove) {
+  private deliver(cid: string, move: SignedMove, again = 0) {
     if (!this.outbox.length) queueMicrotask(() => this.flush());
     this.outbox.push([cid, move]);
+    if (again < 3) {
+      const timer = setTimeout(
+        () => {
+          this.timers.delete(timer);
+          const now = this.moveFor(cid);
+          if (now && now.sig === move.sig && !this.closed) this.deliver(cid, move, again + 1);
+        },
+        5000 * 3 ** again,
+      );
+      this.timers.add(timer);
+    }
   }
   private outbox: [string, SignedMove][] = [];
   private flush() {
@@ -750,7 +781,7 @@ export class Desk implements RemoteDesk {
       tables: Object.fromEntries(
         [...this.remotes]
           .filter(([, t]) => t.room && t.hostCid)
-          .map(([n, t]) => [n, { round: t.round, room: t.room!, hostCid: t.hostCid!, tried: [...t.tried] }]),
+          .map(([n, t]) => [n, { round: t.round, room: t.room!, hostCid: t.hostCid!, tried: [...t.tried], linkedUp: t.linkedUp }]),
       ),
       show: this.show,
     };

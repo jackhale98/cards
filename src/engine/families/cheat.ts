@@ -294,9 +294,11 @@ export function cheatFamily(config: GameConfig): GameModule<CheatData> {
     },
 
     standings(s) {
-      // fewest cards left places best
+      // fewest cards left places best (the cards just turned up count for whoever picks them up)
+      const r = s.data.reveal;
+      const picksUp = r ? (r.lied ? r.player : r.caller) : -1;
       return placesFromScores(
-        s.players.map((_, i) => (s.winner?.includes(i) ? -1 : hand(s, i).cards.length)),
+        s.players.map((_, i) => (s.winner?.includes(i) ? -1 : hand(s, i).cards.length + (i === picksUp ? zone(s, 'shown').cards.length : 0))),
         true,
       );
     },

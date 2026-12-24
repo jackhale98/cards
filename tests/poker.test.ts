@@ -109,6 +109,40 @@ describe('betting', () => {
   });
 });
 
+describe('a big blind with too few chips to post it', () => {
+  /** Heads up: the button (small blind) acts first against a big blind all in for `short`. */
+  async function headsUp(short: number) {
+    const { GAMES } = await import('./games');
+    const g = GAMES.holdem as GameModule<{
+      sb: number;
+      bb: number;
+      button: number;
+      b: bet.BettingState;
+      result: { lines: string[]; winners: number[] } | null;
+    }>;
+    const s = g.setup([{ name: 'Ann' }, { name: 'Bob' }], 3, { bigBlind: 20, stack: 1000 }, { chips: [1000, short], button: 0 });
+    return { g, s };
+  }
+
+  it('covered already, the small blind has nothing to call: the cards are turned over', async () => {
+    const { g, s } = await headsUp(5);
+    expect(s.data.b.bets).toEqual([10, 5]);
+    expect(s.turn).toBeNull();
+    expect(s.phase).toBe('runout');
+    for (let i = 0; i < 10 && s.phase === 'runout'; i++) g.system!(s)!.run(s);
+    // the five the big blind couldn't match goes back: it isn't a pot anyone won
+    expect(s.data.result!.lines.join()).toContain('(10)');
+    expect(s.data.result!.lines.join()).not.toMatch(/side pot|every pot/);
+    expect(s.players.reduce((n, p) => n + p.chips, 0)).toBe(1005);
+  });
+
+  it('not covered, the small blind still has to call or fold', async () => {
+    const { s } = await headsUp(15);
+    expect(s.data.b.bets).toEqual([10, 15]);
+    expect(s.turn).toBe(0);
+  });
+});
+
 describe('the result at a showdown', () => {
   it('says once when one player takes every pot, rather than once a pot', async () => {
     const { GAMES } = await import('./games');

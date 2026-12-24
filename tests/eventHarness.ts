@@ -78,10 +78,11 @@ export class Phone {
   ) {
     this.id = { code: CODE, cid: name.toLowerCase(), name, secret: newSecret() };
     this.link = new EventLink(net.open, this.id);
-    this.link.onMove = (m) => this.go(m);
+    this.link.onMove = (m) => this.go(m, true);
   }
-  go(m: SignedMove) {
-    if (!isOurMove(this.id, m) || (this.at && m.round < this.at.round) || (this.at && m.room === this.at.room)) return;
+  /** (`direct`: from the director itself, whose round is the round, even an earlier one: see event.svelte.ts follow) */
+  go(m: SignedMove, direct = false) {
+    if (!isOurMove(this.id, m) || (this.at && m.round < this.at.round && !direct) || (this.at && m.room === this.at.room)) return;
     this.moves.push(m);
     this.leaveTable();
     this.at = m;
@@ -111,7 +112,7 @@ export class Phone {
   findTable() {
     if (!this.link) {
       this.link = new EventLink(this.net.open, this.id);
-      this.link.onMove = (m) => this.go(m);
+      this.link.onMove = (m) => this.go(m, true);
     }
     this.link.setQuiet(false);
   }
@@ -125,7 +126,7 @@ export class Phone {
   wake() {
     const m = this.at!;
     this.link = new EventLink(this.net.open, this.id);
-    this.link.onMove = (mv) => this.go(mv);
+    this.link.onMove = (mv) => this.go(mv, true);
     this.link.setQuiet(m.table !== 0);
     if (m.table) this.sit({ ...m, host: false });
   }

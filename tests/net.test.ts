@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '../src/net/client';
 import { DEAD_AFTER_MS, HEARTBEAT_MS, Host, PING_AFTER_MS, STAND_IN } from '../src/net/host';
+import { LOBBY_SEAT_MS } from '../src/net/host/limits';
 import type { View } from '../src/net/protocol';
 import { loadRules } from '../src/games';
 import { Bus, MemTransport } from './netHarness';
@@ -414,7 +415,12 @@ describe('connection health', () => {
     gt.onMessage = () => {};
     gt.send = () => {};
     vi.advanceTimersByTime(DEAD_AFTER_MS + HEARTBEAT_MS * 2);
-    // before the game starts, a vanished player's seat is freed
+    // before the game starts, a vanished player keeps their seat a while, then it's freed
+    expect(host.lobby.seats.map((s) => [s.id, s.connected])).toEqual([
+      ['h', true],
+      ['g', false],
+    ]);
+    vi.advanceTimersByTime(LOBBY_SEAT_MS);
     expect(host.lobby.seats.map((s) => s.id)).toEqual(['h']);
     // the guest also notices the host has gone quiet
     expect(guest.connected).toBe(false);

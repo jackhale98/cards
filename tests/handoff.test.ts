@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { newBackupKey, open, seal } from '../src/net/backup';
 import { Client } from '../src/net/client';
-import { BACKUP_EVERY_MS, BACKUP_SOON_MS, Host, STAND_IN } from '../src/net/host';
+import { BACKUP_EVERY_MS, BACKUP_SOON_MS, Host, STAND_IN, type HostSnapshot } from '../src/net/host';
+import { HELLO_GAP_MS } from '../src/net/host/limits';
 import type { Msg } from '../src/net/protocol';
 import type { Transport } from '../src/net/transport';
 import { GAMES } from './games';
@@ -195,6 +196,49 @@ describe('host handoff', () => {
     expect(got).toEqual({ a: 3, b: 4, c: 1 });
     host.close();
     for (const p of people) p.c.close();
+    vi.useRealTimers();
+  });
+
+  it('the deal is backed up at once, and a holder who drops out and comes back is sent the latest again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const settle = async () => {
+      const end = performance.now() + 150;
+      while (performance.now() < end) await new Promise((r) => setImmediate(r));
+    };
+    const bus = new Bus();
+    const ht = new MemTransport(bus, 'host-peer');
+    const key = newBackupKey();
+    const host = new Host(ht, 'HOLDS', { cid: 'h', name: 'Hana', avatar: look }, undefined, { backupKey: key });
+    bus.join(ht);
+    const sit = (cid: string, peer: string) => {
+      const t = new MemTransport(bus, peer);
+      const c = new Client(t, cid, cid.toUpperCase(), look, false, `key-of-${cid}`);
+      bus.join(t);
+      return { c, t };
+    };
+    const ann = sit('a', 'a-peer');
+    const ben = sit('b', 'b-peer');
+    const phaseIn = async (c: Client) => (await open<HostSnapshot>(c.backup!.blob, key)).state?.phase;
+    host.setGame('hearts');
+    await vi.advanceTimersByTimeAsync(BACKUP_SOON_MS + 100);
+    await settle();
+    expect(await phaseIn(ann.c)).toBeUndefined();
+    // dealt: were the host's phone to die now, the game would be lost with a backup from the lobby
+    host.start();
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(await phaseIn(ann.c)).toBe('pass');
+    expect(await phaseIn(ben.c)).toBe('pass');
+
+    // Ann's phone changes networks: whatever was sent to it lately may never have arrived
+    ann.t.leave();
+    const again = sit('a', 'a-new-peer');
+    await vi.advanceTimersByTimeAsync(HELLO_GAP_MS + BACKUP_SOON_MS + 100);
+    await settle();
+    expect(again.c.backup).not.toBeNull();
+    expect(await phaseIn(again.c)).toBe('pass');
+    host.close();
+    for (const p of [ann, ben, again]) p.c.close();
     vi.useRealTimers();
   });
 

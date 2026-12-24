@@ -45,6 +45,13 @@ describe('pinochle (pagat)', () => {
     expect(s.data.bid).toBe(250);
   });
 
+  it('nobody can bid over the most there is: only passing is offered', () => {
+    const s = g.setup(people(4), 2, {});
+    g.apply(s, 0, { type: 'bid', amount: 2000 });
+    expect(g.actions(s, 1).map((a) => a.type)).toEqual(['pass']);
+    expect(() => g.apply(s, 1, { type: 'bid', amount: 2010 })).toThrow();
+  });
+
   it('the declarer names trumps, gets four from partner and passes four back; meld goes on the table', () => {
     const s = g.setup(people(4), 3, {});
     g.apply(s, 0, { type: 'bid', amount: 250 });

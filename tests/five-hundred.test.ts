@@ -60,6 +60,27 @@ describe('500', () => {
     expect(s.turn).toBe(first); // the declarer leads
   });
 
+  it('a pass doesn’t bring the lower bids back', () => {
+    let s = g.setup(bots, 2, {});
+    // (each move on a copy of the state, as the host makes them)
+    const act = (a: Parameters<typeof g.apply>[2]) => {
+      const next = structuredClone(s);
+      g.apply(next, s.turn!, a);
+      s = next;
+    };
+    act({ type: 'bid500', amount: bidValue(s, s.turn!, '8\u2009♠') });
+    const open = () =>
+      g
+        .actions(s, s.turn!)
+        .find((a) => a.type === 'bid500')!
+        .choose!.options.filter((o) => !o.disabled)
+        .map((o) => o.label);
+    const after = open();
+    act({ type: 'decline' });
+    expect(open()).toEqual(after);
+    expect(() => act({ type: 'bid500', amount: 0 })).toThrow(/higher/);
+  });
+
   it('redeals when nobody bids', () => {
     const s = g.setup(bots, 3, {});
     const dealer = s.dealer;

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from './app.svelte';
   import Loader from './ui/components/Loader.svelte';
+  import LeaveSheet from './ui/components/LeaveSheet.svelte';
   import Toast from './ui/components/Toast.svelte';
   import Home from './ui/screens/Home.svelte';
   import { applyLook } from './ui/looks';
@@ -66,24 +67,34 @@
     local: 'this browser',
   };
   const trying = $derived(app.netStatus?.networks.map((n) => LABEL[n.kind] ?? n.kind).join(', ') ?? '');
+  /** The relay has no host at this table (a mistyped code, or the host isn't here yet): said once it's had a moment to come. */
+  const nobodyHome = $derived(waited >= 4 && app.netStatus?.networks.find((n) => n.kind === 'relay')?.hosted === false);
   // local test mode has no relays to wait for
   const relaysUp = $derived(app.net === 'local' ? 1 : (app.netStatus?.networks.reduce((n, x) => n + x.up, 0) ?? 0));
 </script>
 
 <!-- while a screen's code downloads (first visit only; shown after a moment, so fast loads don't flash) -->
 {#snippet waiting()}<div class="screen-wait"><Loader size={48} label="Loading" /></div>{/snippet}
+<!-- …and when it doesn't come -->
+{#snippet failed()}
+  <div class="connecting" role="alert">
+    <p>This page didn’t finish loading.</p>
+    <p class="small">Check your connection. You’ll be right where you were.</p>
+    <button class="btn primary" onclick={() => location.reload()}>Try again</button>
+  </div>
+{/snippet}
 
 {#if route.name === 'home'}
   <!-- (a new invite while the home screen is open fills in its code) -->
   {#key route.code}<Home code={route.code} />{/key}
 {:else if route.name === 'tv'}
-  {#await tv()}{@render waiting()}{:then m}<m.default />{/await}
+  {#await tv()}{@render waiting()}{:then m}<m.default />{:catch}{@render failed()}{/await}
 {:else if route.name === 'event'}
-  {#await Promise.all([eventPhone(), app.loadEvents()])}{@render waiting()}{:then [m]}<m.default />{/await}
+  {#await Promise.all([eventPhone(), app.loadEvents()])}{@render waiting()}{:then [m]}<m.default />{:catch}{@render failed()}{/await}
 {:else if route.name === 'direct'}
-  {#await Promise.all([eventDirector(), app.loadEvents()])}{@render waiting()}{:then [m]}<m.default />{/await}
+  {#await Promise.all([eventDirector(), app.loadEvents()])}{@render waiting()}{:then [m]}<m.default />{:catch}{@render failed()}{/await}
 {:else if route.name === 'standby'}
-  {#await Promise.all([eventStandby(), app.loadEvents()])}{@render waiting()}{:then [m]}<m.default />{/await}
+  {#await Promise.all([eventStandby(), app.loadEvents()])}{@render waiting()}{:then [m]}<m.default />{:catch}{@render failed()}{/await}
 {:else if route.name === 'display' && isEventCode(route.code)}
   {#await eventBoard()}{@render waiting()}{:then m}
     <m.default
@@ -94,7 +105,16 @@
       live={screen?.live ?? null}
       show={screen?.show ?? 'turn'}
     />
-  {/await}
+  {:catch}{@render failed()}{/await}
+{:else if !view && app.openFailed}
+  <div class="connecting" role="alert">
+    <p>Couldn’t open your table <b>{route.code}</b>.</p>
+    <p class="small">Part of the game didn’t download. Check your connection.</p>
+    <div class="row">
+      <button class="btn primary" onclick={() => location.reload()}>Try again</button>
+      <button class="btn quiet" onclick={() => app.go('/')}>Cancel</button>
+    </div>
+  </div>
 {:else if !view}
   <div class="connecting">
     <span class="load"><Loader size={48} /></span>
@@ -107,6 +127,9 @@
     {/if}
     {#if app.starting}
       <!-- (nothing to suggest: it opens as soon as its code is here) -->
+    {:else if nobodyHome}
+      <p role="status">Nobody is hosting table <b>{route.code}</b> right now.</p>
+      <p class="small">Check the code with whoever started the table. If it’s right, you’ll join as soon as their phone is back.</p>
     {:else if waited < 12}
       <p class="small">Joining usually takes a few seconds.</p>
     {:else}
@@ -119,7 +142,7 @@
       </ul>
     {/if}
     <div class="row">
-      {#if waited >= 12 && !app.starting}<button class="btn" onclick={() => app.rejoin()}>Try again</button>{/if}
+      {#if waited >= 12 && !app.starting && !nobodyHome}<button class="btn" onclick={() => app.rejoin()}>Try again</button>{/if}
       <button class="btn quiet" onclick={() => app.go('/')}>Cancel</button>
     </div>
   </div>
@@ -132,22 +155,35 @@
         display={route.name === 'display' || app.hostScreen}
         replay={app.replay}
       />
-    {/await}
+    {:catch}{@render failed()}{/await}
   {/key}
 {:else}
-  {#await lobby()}{@render waiting()}{:then m}<m.default {view} />{/await}
+  {#await lobby()}{@render waiting()}{:then m}<m.default {view} />{:catch}{@render failed()}{/await}
 {/if}
 
-{#if view && !app.isHost && !app.connected}
-  {#if app.canTakeOver}
-    <div class="reconnect takeover">
-      <span>The host's phone has dropped out.</span>
-      <button class="btn primary" disabled={app.takingOver} onclick={() => app.takeOver()}>{app.takingOver ? 'Taking over…' : 'Take over hosting'}</button>
+{#if view && app.isHost && app.offline}
+  <div class="reconnect" class:lobby={!view.state} role="status">You’re offline — everyone else is waiting for your phone to reconnect</div>
+{:else if view && !app.isHost && !app.connected}
+  {#if app.takingOver}
+    <div class="reconnect" class:lobby={!view.state} role="status">Taking over the table…</div>
+  {:else if app.offline}
+    <div class="reconnect" class:lobby={!view.state} role="status">You’re offline — reconnecting…</div>
+  {:else if app.canTakeOver}
+    <div class="reconnect takeover" class:lobby={!view.state} role="status">
+      <span>The host’s phone has dropped out.</span>
+      <button class="btn primary" onclick={() => app.takeOver()}>Take over hosting</button>
     </div>
+  {:else if app.hostGone}
+    <div class="reconnect" class:lobby={!view.state} role="status">The host’s phone has dropped out — waiting for it to come back</div>
   {:else}
-    <div class="reconnect">Reconnecting…</div>
+    <div class="reconnect" class:lobby={!view.state} role="status">Reconnecting…</div>
   {/if}
+{:else if app.sending}
+  <!-- (only if it takes a while: most moves land at once) -->
+  <div class="reconnect sending" role="status">Sending your move…</div>
 {/if}
+
+{#if app.leaving && view}<LeaveSheet onclose={() => (app.leaving = false)} />{/if}
 
 <Toast />
 
@@ -209,10 +245,14 @@
     position: fixed;
     z-index: 90;
     bottom: calc(10px + var(--safe-b));
-    left: 50%;
-    transform: translateX(-50%);
+    /* (as wide as its words, up to the screen's width: centred by its margins, as anything pushed
+       to the middle from the left gets only half the width before it wraps) */
+    inset-inline: 12px;
+    margin-inline: auto;
+    width: fit-content;
+    text-align: center;
     padding: 0.4rem 1rem;
-    border-radius: 999px;
+    border-radius: 18px;
     background: rgba(201, 154, 46, 0.95);
     color: #2a1d05;
     font-weight: 600;
@@ -223,7 +263,14 @@
     align-items: center;
     gap: 0.7rem;
     padding: 0.35rem 0.4rem 0.35rem 1rem;
-    max-width: calc(100vw - 24px);
+    text-align: left;
+  }
+  /* (clear of the lobby's bar, docked at the bottom) */
+  .reconnect.lobby {
+    bottom: calc(80px + var(--safe-b));
+  }
+  .reconnect.sending {
+    animation: appear 0.3s ease 1.5s both;
   }
   .reconnect.takeover .btn {
     padding: 0.35rem 0.9rem;

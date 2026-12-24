@@ -630,7 +630,8 @@ export function cribbageFamily(config: GameConfig): GameModule<CribData> {
 
     redactData(s, viewer) {
       const d = s.data;
-      const shown = s.phase === 'show' || s.phase === 'roundOver' || s.phase === 'gameOver';
+      // (counting your own hands: they've all been played out on the table, and the others check the count)
+      const shown = s.phase === 'show' || s.phase === 'count' || s.phase === 'roundOver' || s.phase === 'gameOver';
       return {
         ...d,
         discards: d.discards.map((x, i) => (x && i !== viewer ? [] : x)),

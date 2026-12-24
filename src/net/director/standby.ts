@@ -66,6 +66,9 @@ export function roomEscrow(open: (code: string) => Transport): Escrow {
 export const BACKUP_EVERY_MS = 5000;
 /** …and says it's still here this often, while a standby is linked. */
 export const ALIVE_EVERY_MS = 10_000;
+/** Taking over, a table's room the relay won't give up yet is asked for again this often, this many times (longer than its idea of "gone"). */
+const ROOM_AGAIN_MS = 4000;
+const ROOM_TRIES = 10;
 /** The standby offers to take over once it hasn't heard from the director for this long. */
 export const DIRECTOR_QUIET_MS = 30_000;
 
@@ -99,7 +102,9 @@ export const sealSave = (save: DirectorSave) => seal(save, save.backup.key);
  * since). A fresh key for the next standby's copies; the same link for it.
  */
 export async function takeOver(o: { code: string; blob: string; token: string; escrow: Escrow; hostKey: string }): Promise<DirectorSave | { error: string }> {
-  const front = await o.escrow.takeover(o.code, o.hostKey, o.token);
+  // (the answer can be lost on a bad connection: asked again under the same key, the relay gives it again)
+  let front = await o.escrow.takeover(o.code, o.hostKey, o.token);
+  for (let i = 0; i < 3 && front.error === 'offline'; i++) front = await o.escrow.takeover(o.code, o.hostKey, o.token);
   if (!front.key) return { error: front.error ?? 'offline' };
   let save: DirectorSave;
   try {
@@ -108,6 +113,17 @@ export async function takeOver(o: { code: string; blob: string; token: string; e
     return { error: 'bad-copy' };
   }
   // (and the rooms of tables the director hosted, which people play in)
-  for (const room of [...save.desk.rooms, ...Object.values(save.director.rooms ?? {})]) if (room !== o.code) await o.escrow.takeover(room, o.hostKey, o.token);
+  // (each room hears from the director on a beat of its own, so the relay can still think it's there
+  // in one after another has given it up: asked until it doesn't)
+  const rooms = [...new Set([...save.desk.rooms, ...Object.values(save.director.rooms ?? {})])].filter((r) => r !== o.code);
+  await Promise.all(
+    rooms.map(async (room) => {
+      for (let i = 0; i < ROOM_TRIES; i++) {
+        const { error } = await o.escrow.takeover(room, o.hostKey, o.token);
+        if (!error || !['host-here', 'too-soon', 'offline'].includes(error)) return;
+        await new Promise((r) => setTimeout(r, ROOM_AGAIN_MS));
+      }
+    }),
+  );
   return { ...save, hostKey: o.hostKey, backup: { key: newBackupKey(), token: save.backup.token }, at: Date.now() };
 }

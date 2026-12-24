@@ -224,7 +224,8 @@ export function canastaFamily(config: GameConfig): GameModule<CanastaData> {
       const wilds = all.length - naturals;
       assertRule(all.length >= 3, `A ${rankName(rank)} meld needs at least 3 cards`);
       assertRule(naturals >= 2, `A meld needs at least 2 natural ${rankName(rank)}s`);
-      assertRule(wilds <= 3, 'A meld can’t have more than 3 wild cards');
+      // (three players: two partners' melds put together may already have more)
+      assertRule(wilds <= 3 || !gs.some(isWild), 'A meld can’t have more than 3 wild cards');
       if (rank === 3) assertRule(wilds === 0, 'Black 3s can’t be melded with wild cards');
       if (!old) newValue += gs.reduce((n, c) => n + cardPoints(c), 0);
     }
@@ -234,7 +235,8 @@ export function canastaFamily(config: GameConfig): GameModule<CanastaData> {
       if (pileFrozenFor(s, team)) assertRule(fromHand >= 2, `The pile is frozen: you need two natural ${rankName(r)}s to take it`);
     }
     // black threes only on the turn you go out
-    const left = ids(hand(s, seat)).length - cards.length;
+    // (taking the pile, the rest of it comes into the hand)
+    const left = ids(hand(s, seat)).length - cards.length + (top ? ids(zone(s, 'discard')).filter((c) => c !== top && !isRedThree(c)).length : 0);
     if (groups.has(3)) assertRule(left <= 1 && canGoOutAfter(s, seat, cards, groups), 'Black 3s can only be melded when you go out');
     if (!hasMelded(s, team)) {
       // (with three, the partner who melds first needs the minimum for their own score)
@@ -316,18 +318,21 @@ export function canastaFamily(config: GameConfig): GameModule<CanastaData> {
     });
   }
 
-  /** With the stock gone, a player must take an unfrozen pile whose top card matches one of their side's melds. */
+  /**
+   * With the stock gone, a player must take an unfrozen pile whose top card matches one of their
+   * side's melds (if they can: a one-card pile taken with one card in hand would leave no discard).
+   */
   function mustTakePile(s: S, seat: number) {
     const top = topCard(s);
     const team = teamOf(s, seat);
-    return (
-      zone(s, 'deck').cards.length === 0 &&
-      !!top &&
-      !isWild(top) &&
-      !isBlackThree(top) &&
-      !pileFrozenFor(s, team) &&
-      teamMelds(s, team).some((m) => m.rank === parseCard(top).rank)
-    );
+    if (zone(s, 'deck').cards.length || !top || isWild(top) || isBlackThree(top) || pileFrozenFor(s, team)) return false;
+    if (!teamMelds(s, team).some((m) => m.rank === parseCard(top).rank)) return false;
+    try {
+      planMeld(s, seat, [], top);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function endHand(s: S, outSeat: number | null, concealed: boolean) {
@@ -531,8 +536,9 @@ export function canastaFamily(config: GameConfig): GameModule<CanastaData> {
           choose: { label: 'Add to which meld?', options: room.map((m) => ({ value: m.rank, label: `${rankName(m.rank)}s · ${m.cards.length} cards` })) },
         });
       out.push({ type: 'discard', label: 'Discard', quick: 'swipe', select: { min: 1, max: 1, cards: own } });
-      // (you ask a partner: none when playing alone)
-      if (teamSeats(s, teamOf(s, seat)).length > 1 && !d.turnMeldedFromHand && !d.ask) out.push({ type: 'ask', label: 'May I go out?', style: 'quiet' });
+      // (you ask a partner: none when playing alone; with one card left there's nothing to keep if they say no)
+      if (own.length > 1 && teamSeats(s, teamOf(s, seat)).length > 1 && !d.turnMeldedFromHand && !d.ask)
+        out.push({ type: 'ask', label: 'May I go out?', style: 'quiet' });
       return out;
     },
 

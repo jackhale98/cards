@@ -79,7 +79,8 @@ export function applyName(g: TrickGame, s: S, seat: number, a: Action) {
 /** Bids that may be made now: higher-ranked, with misère only once someone has bid seven. */
 export const higherBids = (g: TrickGame, s: S) => {
   const cur = s.data.contract;
-  const at = cur ? ALL_BIDS.indexOf(cur) : -1;
+  // (by what it says: the state's copy of the bid isn't the one in the list)
+  const at = cur ? ALL_BIDS.findIndex((b) => b.tricks === cur.tricks && b.suit === cur.suit && b.misere === cur.misere) : -1;
   return ALL_BIDS.filter((b, i) => i > at && (!b.misere || (g.auction?.misere && (b.misere === 'open' || cur?.tricks === 7))));
 };
 

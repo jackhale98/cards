@@ -7,6 +7,12 @@ import { apply } from './patch';
 
 /** No word from the host (which pings a quiet connection every 9 s or so) for this long means we've lost it. */
 export const SILENT_AFTER_MS = 15_000;
+/** Quiet for this long (a ping is overdue): see whether the connection itself has died. */
+export const DOUBT_AFTER_MS = 11_000;
+/** A move the host hasn't acknowledged goes again after this long (and the connection is checked)… */
+export const ACT_AGAIN_MS = 2500;
+/** …until this long after it was made: by then the table has moved on, and the player can see it. */
+export const ACT_GIVE_UP_MS = 60_000;
 
 /** A player's (or table display's) connection to the host. Holds the latest view. */
 export class Client {
@@ -41,6 +47,17 @@ export class Client {
   }) => void = () => {};
   /** Back from a table that split off: its code and finished games, sent with each hello. */
   returning: { from: string; night: Night } | null = null;
+  /** A move is on its way and hasn't been acknowledged (true), or nothing is any more. */
+  onSending: (sending: boolean) => void = () => {};
+  /** The host took us off the table. */
+  onRemoved: () => void = () => {};
+  /** The host is leaving on purpose: `to` hosts from here (null: the table is closed). */
+  onLeaving: (to: string | null) => void = () => {};
+  /** Names this connection to the table, for the host to tell a move sent twice (with `seq`) from two moves. */
+  private readonly nonce = Math.random().toString(36).slice(2, 12);
+  /** Moves the host hasn't acknowledged, oldest first, and when each was made and last sent. */
+  private moves: { a: Action; key: string; seq: number; hid: string | undefined; at: number; sent: number; offered: boolean }[] = [];
+  private doubted = false;
   private seq = 0;
   /** The table's id (Lobby.tid), from the first host that answered. */
   private tid: string | undefined;
@@ -59,16 +76,37 @@ export class Client {
     transport.onPeerLeave = (peer) => {
       if (peer === this.hostPeer) this.setConnected(false);
     };
+    // (a direct link died: whatever the host last sent over it may be lost, so ask for the table as it is)
+    transport.onDoubt = (peer) => {
+      if (peer !== this.hostPeer || !this.view) return;
+      this.transport.send({ t: 'sync' }, peer);
+      this.sendMoves(0);
+    };
     transport.onMessage = (raw, from) => {
       const msg = raw as HostMsg;
       if (msg.t === 'ping') {
         this.transport.send({ t: 'pong', ts: msg.ts }, from);
         if (this.isHost(from)) this.heard();
         if (from === this.hostPeer && Array.isArray(msg.pings)) this.onPings(msg.pings.slice(0, 64));
+        // (behind the host: its last change never arrived, and nothing has happened since to show it)
+        if (from === this.hostPeer && this.view && msg.hid === this.view.hid && typeof msg.v === 'number' && msg.v > this.view.v)
+          this.transport.send({ t: 'sync' }, from);
         return;
       }
       // everything else only counts from the host: other players can message us too
       if (!this.isHost(from)) return;
+      if (msg.t === 'ack') {
+        if (from === this.hostPeer && msg.n === this.nonce && typeof msg.seq === 'number') this.settle((m) => m.seq !== msg.seq);
+        return;
+      }
+      if (msg.t === 'removed') {
+        if (from === this.hostPeer) this.onRemoved();
+        return;
+      }
+      if (msg.t === 'leaving') {
+        if (from === this.hostPeer) this.onLeaving(typeof msg.to === 'string' ? msg.to : null);
+        return;
+      }
       if (msg.t === 'backup') {
         if (from !== this.hostPeer || typeof msg.blob !== 'string') return;
         this.backup = { blob: msg.blob, v: msg.v, ...(typeof msg.token === 'string' ? { token: msg.token } : {}) };
@@ -117,9 +155,13 @@ export class Client {
         this.hostPeer = from;
         this.heard();
         this.view = msg.view;
+        // (another host now, reloaded or taken over: moves made to the last one aren't its business)
+        this.settle((m) => m.hid === msg.view.hid);
         this.onView(msg.view);
         // a host we've only just found: show it our key, so it gives us our seat
         if (fresh) this.hello(from);
+        // back in our seat: anything it didn't get goes again
+        else if (msg.view.you >= 0) this.sendMoves(ACT_AGAIN_MS);
       } else if (msg.t === 'patch') {
         // what changed since the view we have: from the host we're with, on top of the version
         // it was made from (a repeat over a second network is skipped; one that doesn't fit, as
@@ -142,14 +184,22 @@ export class Client {
       } else if (msg.t === 'react') {
         if (from === this.hostPeer && typeof msg.id === 'string' && typeof msg.e === 'number') this.onReact(msg.id, msg.e);
       } else if (msg.t === 'err') {
-        if (from === this.hostPeer) this.onError(String(msg.msg));
+        if (from !== this.hostPeer) return;
+        if (typeof msg.seq === 'number') this.settle((m) => m.seq !== msg.seq);
+        this.onError(String(msg.msg));
       }
     };
     // keep saying hello until a host answers (covers missed join events), and notice a host
     // that has gone quiet (it pings every few seconds) faster than WebRTC would
     this.helloTimer = setInterval(() => {
-      if (this.connected && Date.now() - this.lastHeard > SILENT_AFTER_MS) this.setConnected(false);
+      const quiet = Date.now() - this.lastHeard;
+      if (this.connected && quiet > DOUBT_AFTER_MS && !this.doubted) {
+        this.doubted = true;
+        this.transport.check?.();
+      }
+      if (this.connected && quiet > SILENT_AFTER_MS) this.setConnected(false);
       if (!this.connected) this.hello();
+      else this.sendMoves(ACT_AGAIN_MS);
     }, 2000);
   }
 
@@ -165,6 +215,7 @@ export class Client {
 
   private heard() {
     this.lastHeard = Date.now();
+    this.doubted = false;
     this.setConnected(true);
   }
 
@@ -183,7 +234,8 @@ export class Client {
   private hello(peer?: string) {
     const back = this.returning ? { from: this.returning.from, merge: this.returning.night.games } : {};
     const key = this.key && peer && peer === this.hostPeer ? { key: this.key } : {};
-    this.transport.send({ t: 'hello', cid: this.cid, name: this.name, avatar: this.avatar, display: this.display, ...key, ...back }, peer);
+    const seen = this.view?.hid ? { seen: this.view.hid } : {};
+    this.transport.send({ t: 'hello', cid: this.cid, name: this.name, avatar: this.avatar, display: this.display, ...key, ...back, ...seen }, peer);
   }
 
   /** Change name/avatar; the host applies it to your seat. */
@@ -213,9 +265,59 @@ export class Client {
     if (this.hostPeer) this.transport.send({ t: 'react', e }, this.hostPeer);
   }
 
-  act(a: Action) {
+  /**
+   * Make a move. It's sent again until the host acknowledges it (a phone's connection can die
+   * without a word, taking the move with it), and the host makes it once however often it comes.
+   * The same move again while the first is still on its way (a second tap, seeing nothing happen) is
+   * the same move, not another. `once`: a real-time game's: a slap a few seconds late is no slap.
+   */
+  act(a: Action, once = false) {
     if (!this.hostPeer) return this.onError('Not connected to the host yet');
-    this.transport.send({ t: 'act', a, seq: ++this.seq }, this.hostPeer);
+    const seq = ++this.seq;
+    const now = Date.now();
+    // (a host from before acknowledgements)
+    if (once || !this.view?.acks) return this.transport.send({ t: 'act', a, seq }, this.hostPeer);
+    const key = JSON.stringify(a);
+    if (this.moves.some((m) => m.key === key)) return;
+    this.moves.push({ a, key, seq, hid: this.view.hid, at: now, sent: now, offered: this.offers(a) });
+    if (this.moves.length === 1) this.onSending(true);
+    this.transport.send({ t: 'act', a, seq, n: this.nonce }, this.hostPeer);
+  }
+
+  private offers(a: Action) {
+    return !!this.view?.actions?.some((x) => x.type === a.type);
+  }
+
+  /** Moves not acknowledged, sent at least `after` ms ago: again (the first time, the connection is checked too). */
+  private sendMoves(after: number) {
+    const now = Date.now();
+    // (nor one that's no longer ours to make: it got there and its answer didn't, or a bot played for us)
+    this.settle((m) => now - m.at < ACT_GIVE_UP_MS && (!m.offered || this.offers(m.a)));
+    if (!this.moves.length || !this.hostPeer || !this.connected) return;
+    if (now - this.moves[0].sent < after) return;
+    if (this.moves[0].sent === this.moves[0].at) this.transport.check?.();
+    for (const m of this.moves) {
+      m.sent = now;
+      this.transport.send({ t: 'act', a: m.a, seq: m.seq, n: this.nonce }, this.hostPeer);
+    }
+  }
+
+  /** Keep only these moves waiting: the rest are done with. */
+  private settle(keep: (m: Client['moves'][number]) => boolean) {
+    if (!this.moves.length) return;
+    this.moves = this.moves.filter(keep);
+    if (!this.moves.length) this.onSending(false);
+  }
+
+  /** Leave the table on purpose: the host hears it at once (in the lobby, the seat is free). */
+  leave() {
+    clearInterval(this.helloTimer);
+    this.transport.onMessage = () => {};
+    this.transport.onPeerJoin = () => {};
+    this.transport.onPeerLeave = () => {};
+    if (this.hostPeer) this.transport.send({ t: 'bye' }, this.hostPeer);
+    // (a moment for it to get away: a direct link drops what it hasn't sent)
+    setTimeout(() => this.transport.leave(), 300);
   }
 
   close() {

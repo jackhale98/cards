@@ -12,9 +12,10 @@ import { DurableObject } from 'cloudflare:workers';
  *                    { "k": "deposit", "key": "<backup key>", "gate": "<sha-256 of the takeover token>"? }
  *                                                                   (host only, see below)
  *                    { "k": "takeover", "host": "<new host key>", "token": "<takeover token>"? }
+ *                    { "k": "release" }                             (host only: handing the table over now)
  *   relay → device   { "t": "welcome", "v": 2, "peers": ["<peer>", …], "host": "<peer>"? }   (on connect)
- *                    { "t": "taken" }                               (then closed: see below)
- *                    { "t": "join" | "leave", "peer": "<peer>" }
+ *                    { "t": "taken" } | { "t": "moved" }            (then closed: see below)
+ *                    { "t": "join" | "leave", "peer": "<peer>", "h": 1? }          (`h`: the host has joined)
  *                    { "t": "msg", "from": "<peer>", "h": 1?, "d" | "s": … }
  *                    { "t": "takeover", "key": "<backup key>" } | { "t": "takeover", "error": "…" }
  *
@@ -29,15 +30,19 @@ import { DurableObject } from 'cloudflare:workers';
  *
  * The host connects with `&host=<secret>`, which claims the table code. Another host (a different
  * secret) on the same code gets `taken` and is closed, so it can pick a new code: the claim holds
- * while its host is connected and for a while after (a refresh, a phone asleep). A room nobody has
- * used for a day forgets its claim.
+ * while its host is connected and for a while after (a refresh, a phone asleep). The same host on a
+ * second page (reloaded, or its phone back on another network before the old socket is seen to have
+ * gone) closes the first one, which is told `moved`. A room nobody has used for a day forgets its claim.
  *
  * Host handoff: the host sends every player an encrypted backup of the game, and deposits only the
  * key here (so the relay never sees a card, and no player can open a backup while the host is
  * around). Once the host has been gone for TAKEOVER_AFTER_MS, the first device to ask for a
  * takeover gets the key and the host's claim on the code, opens its backup and hosts from there.
  * Only players can: the host also leaves a hash of a token it gives the players with their
- * backups, and a takeover must bring the token.
+ * backups, and a takeover must bring the token. The key stays here until the new host leaves its
+ * own: a phone whose answer was lost on the way asks again (with the same new host key) and gets it
+ * again, and if it never comes to host, another player can take over after the same wait. A host
+ * leaving on purpose sends `release` first, and then nobody has to wait.
  */
 
 interface Env {
@@ -122,6 +127,13 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
+/** Who a table code belongs to: its host's key, when it was last here, and whether it took over and hasn't connected yet. */
+interface Claim {
+  key: string;
+  seen: number;
+  taking?: true;
+}
+
 interface Attachment {
   peer: string;
   /** Proves a reconnect is the same device (only it can replace this socket). */
@@ -184,7 +196,7 @@ export class Room extends DurableObject<Env> {
     if (host) {
       // one host per code: a different host is told the code is taken (a host socket gone silent,
       // a phone asleep, doesn't count: its table can be taken over)
-      const claim = await this.ctx.storage.get<{ key: string; seen: number }>('host');
+      const claim = await this.ctx.storage.get<Claim>('host');
       const otherHost = this.open().some((ws) => {
         const a = ws.deserializeAttachment() as Attachment;
         return a.host && a.host !== host && !silent(a);
@@ -195,7 +207,17 @@ export class Room extends DurableObject<Env> {
         server.close(4009, 'Table code in use');
         return new Response(null, { status: 101, webSocket: client });
       }
-      await this.ctx.storage.put('host', { key: host, seen: Date.now() });
+      await this.ctx.storage.put('host', { key: host, seen: Date.now() } satisfies Claim);
+      // the same host on a new page (reloaded, or a phone back from another network): its old
+      // socket may look open for minutes yet, and a table has one host
+      for (const ws of this.open()) {
+        const a = ws.deserializeAttachment() as Attachment;
+        if (a.host !== host || a.peer === peer) continue;
+        // (said before closing: a browser can take a while to tell its page that a socket has closed)
+        ws.send(JSON.stringify({ t: 'moved' }));
+        ws.close(4001, 'This table is open on another page');
+        this.broadcast(JSON.stringify({ t: 'leave', peer: a.peer }), ws);
+      }
     }
     this.ctx.acceptWebSocket(server, [peer]);
     server.serializeAttachment({ peer, secret, host, window: 0, count: 0 } satisfies Attachment);
@@ -211,7 +233,7 @@ export class Room extends DurableObject<Env> {
         ...(hostPeer ? { host: this.peerOf(hostPeer) } : {}),
       }),
     );
-    if (!old.length) this.broadcast(JSON.stringify({ t: 'join', peer }), server);
+    if (!old.length) this.broadcast(JSON.stringify({ t: 'join', peer, ...(host ? { h: 1 } : {}) }), server);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -241,6 +263,7 @@ export class Room extends DurableObject<Env> {
     }
     if (env.k === 'deposit') return this.deposit(ws, att, env.key, env.gate);
     if (env.k === 'takeover') return this.takeover(ws, env.host, env.token);
+    if (env.k === 'release') return this.release(ws, att);
     const out: Record<string, unknown> = { t: 'msg', from: att.peer };
     if (att.host) out.h = 1;
     if (env.s !== undefined) out.s = env.s;
@@ -259,7 +282,7 @@ export class Room extends DurableObject<Env> {
     if (!att.host || typeof key !== 'string' || !BACKUP_KEY.test(key)) return;
     att.alive = Date.now();
     if (att.escrow !== key) {
-      const claim = await this.ctx.storage.get<{ key: string; seen: number }>('host');
+      const claim = await this.ctx.storage.get<Claim>('host');
       if (claim?.key !== att.host) return;
       await this.ctx.storage.put('escrow', key);
       if (typeof gate === 'string' && GATE.test(gate)) await this.ctx.storage.put('gate', gate);
@@ -267,6 +290,13 @@ export class Room extends DurableObject<Env> {
       att.escrow = key;
     }
     ws.serializeAttachment(att);
+  }
+
+  /** The host is handing its table over on purpose: whoever asks next (with the token) needn't wait to see that it's gone. */
+  private async release(ws: WebSocket, att: Attachment) {
+    if (!att.host || (await this.ctx.storage.get<Claim>('host'))?.key !== att.host) return;
+    await this.ctx.storage.put('host', { key: 'released', seen: 0 } satisfies Claim);
+    ws.serializeAttachment({ ...att, host: undefined, alive: undefined, escrow: undefined });
   }
 
   /** A player asks to take over a table whose host has gone: hand over the key and the code. */
@@ -278,17 +308,19 @@ export class Room extends DurableObject<Env> {
     // (the token's hash first: from here to handing over the key there are only storage calls, which
     // nothing else can run between, so two players asking at once can't both get the key)
     const hashed = typeof token === 'string' && token.length <= 128 ? await sha256(token) : null;
-    const claim = await this.ctx.storage.get<{ key: string; seen: number }>('host');
+    const claim = await this.ctx.storage.get<Claim>('host');
     const key = await this.ctx.storage.get<string>('escrow');
     if (!key) return reply({ error: 'no-backup' });
-    if (claim && Date.now() - claim.seen < TAKEOVER_AFTER_MS) return reply({ error: 'too-soon' });
+    // (the same phone asking again: its answer was lost on the way)
+    const again = !!claim?.taking && claim.key === host;
+    // one takeover at a time: whoever asks second is told someone beat them to it (until that one
+    // has had its chance to come and host)
+    if (!again && claim && Date.now() - claim.seen < TAKEOVER_AFTER_MS) return reply({ error: claim.taking ? 'no-backup' : 'too-soon' });
     // only a player at the table (who was given the token with their backups) may take over
     const gate = await this.ctx.storage.get<string>('gate');
     if (gate && hashed !== gate) return reply({ error: 'not-a-player' });
-    // one takeover per backup key: whoever asks second is told someone beat them to it
-    await this.ctx.storage.delete('escrow');
-    await this.ctx.storage.delete('gate');
-    await this.ctx.storage.put('host', { key: host, seen: Date.now() });
+    // (the key stays until the new host leaves its own: see deposit)
+    await this.ctx.storage.put('host', { key: host, seen: Date.now(), taking: true } satisfies Claim);
     reply({ key });
     // the old host, asleep, still has a socket open: tell it the table has moved on (if it wakes it
     // rejoins as a player), so there are never two hosts sending views
@@ -320,7 +352,7 @@ export class Room extends DurableObject<Env> {
     const peer = this.peerOf(ws);
     // the host's claim runs from when it was last connected (unless its table was taken over meanwhile)
     const host = (ws.deserializeAttachment() as Attachment).host;
-    if (host && (await this.ctx.storage.get<{ key: string }>('host'))?.key === host) await this.ctx.storage.put('host', { key: host, seen: Date.now() });
+    if (host && (await this.ctx.storage.get<Claim>('host'))?.key === host) await this.ctx.storage.put('host', { key: host, seen: Date.now() } satisfies Claim);
     try {
       ws.close(code === 1000 || (code >= 3000 && code < 5000) ? code : 1000, 'Bye');
     } catch {

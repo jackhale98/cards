@@ -32,5 +32,7 @@ describe('melds', () => {
     expect(fitsMeld('QH', h('QC QD QS'))).toBe(true);
     const melds = [h('3H 4H 5H')];
     expect(layOff(h('7H 6H 9C'), melds).sort()).toEqual(['6H', '7H']);
+    // the ten goes on the run rather than the tens: then the jack follows it
+    expect(layOff(h('TS JS'), [h('TH TD TC'), h('7S 8S 9S')]).sort()).toEqual(['JS', 'TS']);
   });
 });

@@ -33,6 +33,18 @@ const packOf = (m: GameModule<unknown>, n: number) => {
   return p;
 };
 
+/**
+ * The pack this game is being played with: the config's, or (when a game adds decks for a bigger
+ * table or an option: the cards in play aren't all in it) exactly the cards in play.
+ */
+function packInPlay(m: GameModule<unknown>, s: GameState<unknown>): string[] {
+  const pack = packOf(m, s.players.length);
+  const known = new Set(pack);
+  const inPlay = Object.values(s.zones).flatMap((z) => z.cards.map((c) => c.id));
+  // (sorted: the order they lie in would say where the hidden ones are)
+  return inPlay.every((id) => known.has(id)) ? pack : inPlay.sort();
+}
+
 export function botView<D>(m: GameModule<D>, s: GameState<D>, seat: number, rand: () => number = Math.random): BotView<D> {
   const view = redact(m, s, seat) as GameState<D>;
   // the cards this seat can't see: the whole pack, less every card it can (ids are unique, even
@@ -44,7 +56,7 @@ export function botView<D>(m: GameModule<D>, s: GameState<D>, seat: number, rand
       if (isHidden(c.id)) hidden++;
       else seen.add(c.id);
     }
-  const unseen = hidden ? packOf(m as GameModule<unknown>, s.players.length).filter((id) => !seen.has(id)) : [];
+  const unseen = hidden ? packInPlay(m as GameModule<unknown>, s).filter((id) => !seen.has(id)) : [];
   const back = new Map<string, string>();
   for (const z of Object.values(view.zones))
     z.cards = z.cards.map((c) => {

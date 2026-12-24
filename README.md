@@ -122,6 +122,13 @@ changes), a phone that goes to sleep is noticed within 20 seconds (it keeps its 
 that loses the host rebuilds its connection automatically. A player reached on several networks
 gets everything on one of them.
 
+**On a poor connection:** a phone that changes networks (Wi-Fi to cell) is often left with a socket
+that looks open and carries nothing, so each phone checks its own: nothing heard for 10 seconds, a
+move not acknowledged, or the phone waking, and it asks; no answer, and it opens a new one (it waits
+longer on a slow network). Moves are numbered and acknowledged: one that got lost is sent again, and
+never made twice. The host's pings say which view each player should have by now, so a lost update is
+asked for again. A phone that drops in the lobby keeps its seat for a minute.
+
 **If the host's phone dies**, the game isn't lost. The host sends two of the players an encrypted,
 compressed backup of the whole game at the end of each trick or hand (and every 30 seconds at
 most otherwise: a game night lasts hours, and backups cost data), and leaves only the key with the
@@ -130,7 +137,8 @@ host has been gone for 20 seconds (and stopped sending its heartbeat), those pla
 over hosting**: the first to tap it gets the key from the relay, opens its backup and hosts from
 where the game was at that backup. Everyone keeps their seat, bots carry on, and when the old host
 comes back it rejoins as a player in its own seat (`src/net/backup.ts`, `takeover` in
-`relay/src/index.ts`).
+`relay/src/index.ts`). If the relay's answer is lost on the way, the same phone can ask again. A host
+who leaves on purpose can hand the table to a player there and then (`release`), with no wait.
 
 Players get only what changed on their screen (`src/net/patch.ts`), nothing at all when a move is
 hidden from them, and the relay's connections are compressed (`permessage-deflate`, which Workers

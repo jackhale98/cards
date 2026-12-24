@@ -117,7 +117,9 @@ export function layOff(deadwood: string[], melds: string[][]): string[] {
     progress = false;
     for (const card of deadwood) {
       if (laid.includes(card)) continue;
-      const meld = melds.find((m) => fitsMeld(card, m));
+      // (a run first: it may open for another card; a set is full with this one)
+      const fits = melds.filter((m) => fitsMeld(card, m));
+      const meld = fits.find((m) => parseCard(m[0]).rank !== parseCard(m[1]).rank) ?? fits[0];
       if (meld) {
         meld.push(card);
         laid.push(card);

@@ -19,6 +19,10 @@ export interface Transport {
    * false, or undefined when it can't tell (then the client trusts the first host it hears).
    */
   vouch?(peer: string): boolean | undefined;
+  /** The way to `peer` has just changed under us: what was last sent to or from it may be lost. */
+  onDoubt?: (peerId: string) => void;
+  /** Something suggests the connection has died without a word: find out now, and start another if so. */
+  check?(): void;
 }
 
 /** `p2p`: our relay plus the public networks (normal); `relay` / `public`: only one kind (testing). */
@@ -62,8 +66,8 @@ export async function createTransport(
   kind: TransportKind,
   code: string,
   role: 'host' | 'guest',
-  /** Hosting: a secret that claims the code on our relay, and what to do if another host has it. */
-  host?: { key: string; onTaken: () => void },
+  /** Hosting: a secret that claims the code on our relay, and what to do if another host has it (or another page of ours). */
+  host?: { key: string; onTaken: () => void; onMoved?: () => void },
 ): Promise<Joined> {
   const multi = new MultiTransport();
   const none = { addNext: async () => false, addAll: async () => {} };
@@ -76,6 +80,7 @@ export async function createTransport(
     const { RelayTransport } = await import('./relayTransport');
     const relay = new RelayTransport(code, undefined, { hostKey: host?.key });
     if (host) relay.onTaken = host.onTaken;
+    if (host?.onMoved) relay.onMoved = host.onMoved;
     multi.add(relay);
   }
   if (kind === 'relay') return { transport: multi, ...none };

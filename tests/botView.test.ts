@@ -88,6 +88,26 @@ describe('bots think only with what their seat can see', () => {
     expect(all.length).toBe(52);
   });
 
+  it('with the decks a bigger table adds (Crazy Eights and Rummy 500), every card in its view is one of those in play', () => {
+    for (const [id, n] of [
+      ['crazy-eights', 7],
+      ['rummy-500', 6],
+      ['cheat', 8],
+    ] as const) {
+      const g = GAME_LIST.find((x) => x.config.id === id)!;
+      const s = g.setup(
+        Array.from({ length: n }, (_, i) => ({ name: `B${i}`, bot: true })),
+        n,
+        Object.fromEntries((g.config.options ?? []).map((o) => [o.id, o.default])),
+      );
+      const cards = (x: GameState) =>
+        Object.values(x.zones)
+          .flatMap((z) => z.cards.map((c) => c.id))
+          .sort();
+      expect(cards(botView(g, s, 0).view), id).toEqual(cards(s));
+    }
+  });
+
   it('at every table size, from the deck that size plays with (500 for six has 63 cards; for three, no sixes)', () => {
     const g = GAME_LIST.find((x) => x.config.id === 'five-hundred')!;
     for (const n of [3, 4, 5, 6]) {

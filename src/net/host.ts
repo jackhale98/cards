@@ -49,13 +49,27 @@ export {
   BACKUP_SOON_MS,
   BACKUP_HOLDERS,
   HELLO_GAP_MS,
+  LOBBY_SEAT_MS,
   IDENTITIES_PER_MINUTE,
   REPLAY_HANDS,
   REPLAY_STEPS,
   REPLAY_TOTAL,
   TABLE_MAX,
 } from './host/limits';
-import { END_PHASES, EVENT_REPLAY_TOTAL, HEARTBEAT_MS, TAKE_BACK_MS, SCREEN_SOUND, STAND_IN, TABLE_MAX, UNDO } from './host/limits';
+import {
+  END_PHASES,
+  EVENT_REPLAY_TOTAL,
+  HEARTBEAT_MS,
+  LATE_MS,
+  LINGER_MS,
+  LOBBY_SEAT_MS,
+  SCREEN_SOUND,
+  SENT_OFF_MS,
+  STAND_IN,
+  TABLE_MAX,
+  TAKE_BACK_MS,
+  UNDO,
+} from './host/limits';
 /** The solver failing (DDS not loading, say): asked again after this long. */
 const PAR_AGAIN_MS = 30_000;
 import { EVENT_GRACE_MS, eventSeats, tableResult, type EventTable, type HostEvent, type TableNews } from './host/event';
@@ -294,9 +308,10 @@ export class Host {
    * The connection to everyone else, when it comes after the table opened (the host doesn't wait
    * for it: the table is open at once, and others can join as soon as it's here).
    */
-  attach(transport: Transport, backup: { backupKey?: string; takeoverToken?: string } = {}) {
+  attach(transport: Transport, backup: { backupKey?: string; takeoverToken?: string; onFirst?: () => void } = {}) {
     if (this.closed || this.transport) return;
     this.transport = transport;
+    if (backup.onFirst) this.backups.onFirst = backup.onFirst;
     this.backups.configure(backup.backupKey, backup.takeoverToken);
     this.wire(transport);
   }
@@ -307,8 +322,36 @@ export class Host {
       this.conns.forget(peer);
       this.peerLeft(peer);
     };
-    transport.onPeerJoin = () => {};
+    // back after a drop, theirs or ours (they may not know we were gone): who are they?
+    transport.onPeerJoin = (peer) => {
+      if (this.conns.was(peer)) this.askWho(peer);
+    };
     this.heartbeat = setInterval(() => this.beat(), HEARTBEAT_MS);
+    // (back in the lobby after a reload or a takeover: people have a while to find their way back)
+    if (!this.lobby.started) for (const s of this.lobby.seats) if (!s.bot && !s.host && !s.connected) this.holdSeat(s.id);
+  }
+
+  /** Who could host this table if we left: someone here now (whoever holds the controls first, then in seat order). */
+  get heir(): LobbySeat | null {
+    if (this.event) return null;
+    const here = this.lobby.seats.filter((s) => !s.bot && !s.host && s.connected && this.conns.reaches(s.id));
+    return here.find((s) => s.id === this.lobby.captain) ?? here[0] ?? null;
+  }
+
+  /** Leave on purpose, the table carrying on at `cid`'s phone: their backup, and word to everyone. False: they can't be reached. */
+  async handOver(cid: string): Promise<boolean> {
+    this.bots.stop();
+    if (!(await this.backups.handTo(cid))) {
+      this.bots.pump();
+      return false;
+    }
+    this.tellAll({ t: 'leaving', to: cid });
+    return true;
+  }
+
+  /** The table is closing for good: everyone's told, rather than left looking for it. */
+  sayClosed() {
+    this.tellAll({ t: 'leaving' });
   }
 
   get hostCid() {
@@ -327,6 +370,12 @@ export class Host {
       this.conns.afresh(peer);
       return this.conns.pace(peer, msg, (m) => this.greet(peer, m));
     }
+    // someone we'd given up on, who never noticed: their moves mean nothing until we know whose they are
+    if (!this.peers.has(peer)) return this.askWho(peer);
+    if (msg.t === 'bye') {
+      this.conns.forget(peer);
+      return this.peerLeft(peer, true);
+    }
     if (msg.t === 'sync') return this.resync(peer);
     if (msg.t === 'replay') return this.sendFrame(peer, msg.hand, msg.step);
     if (msg.t === 'react') return void this.react(this.peers.get(peer) ?? '', msg.e);
@@ -335,12 +384,31 @@ export class Host {
     if (msg.t === 'act') {
       const cid = this.peers.get(peer);
       if (!cid) return;
-      const err = this.act(cid, msg.a);
-      if (err) this.transport?.send({ t: 'err', msg: err, seq: msg.seq }, peer);
+      // (a move sent again because its answer never came: answered again, not made again)
+      const id = typeof msg.n === 'string' && msg.n.length <= 32 && Number.isSafeInteger(msg.seq) ? msg.n : null;
+      if (id === null || !this.conns.repeated(cid, id, msg.seq)) {
+        const err = this.act(cid, msg.a);
+        if (err) this.transport?.send({ t: 'err', msg: err, seq: msg.seq }, peer);
+      }
+      if (id !== null) this.transport?.send({ t: 'ack', seq: msg.seq, n: id }, peer);
     }
   }
 
+  /**
+   * "Who's there?" (see View.who): the answer is a hello with its seat's key, and then it's sent
+   * the table. (All a phone needs to answer is which table is asking.)
+   */
+  private askWho(peer: string) {
+    if (!this.conns.mayAskWho(peer)) return;
+    const lobby = { code: this.lobby.code, tid: this.lobby.tid, seats: [] } as unknown as Lobby;
+    this.transport?.send({ t: 'view', view: { v: 0, hid: this.hid, lobby, you: -1, state: null, actions: [], status: null, who: true } }, peer);
+  }
+
   private greet(peer: string, msg: Extract<ClientMsg, { t: 'hello' }>) {
+    // sent to another table, but still looking at this one: the message was lost on the way
+    const off = msg.seen === this.hid && !msg.display ? this.sentOff.get(msg.cid) : undefined;
+    if (off && Date.now() - off.at < SENT_OFF_MS) return this.transport?.send(off.msg, peer);
+    this.sentOff.delete(msg.cid);
     const key = typeof msg.key === 'string' && msg.key.length <= 128 ? msg.key : undefined;
     this.hello(peer, msg.cid, String(msg.name ?? 'Player'), cleanAvatar(msg.avatar), !!msg.display, key);
     // back from a split-off table: only someone now seated here brings its games back
@@ -351,7 +419,8 @@ export class Host {
   private hello(peer: string, cid: string, name: string, avatar: Avatar | undefined, display: boolean, key?: string) {
     // one identity per connection: asking for another seat lets go of the one it had
     const prev = this.peers.get(peer);
-    if (prev !== undefined && prev !== cid && prev !== `screen:${cid}`) this.peerLeft(peer);
+    // (at once: they've not dropped, they've changed who they are)
+    if (prev !== undefined && prev !== cid && prev !== `screen:${cid}`) this.peerLeft(peer, true);
     if (display) {
       this.displays.add(peer);
       this.peers.set(peer, `screen:${cid}`);
@@ -362,7 +431,7 @@ export class Host {
     if (seat && !this.mayHold(peer, cid, seat, key)) {
       this.conns.watch(peer);
       // no key yet (a client says hello to everyone before it knows who the host is): ask for it
-      if (!key) return this.transport?.send({ t: 'view', view: { ...this.viewFor(null), who: true } }, peer);
+      if (!key) return this.askWho(peer);
       // the wrong key: they can watch, but not as that seat
       this.peers.set(peer, `watch:${peer}`);
       return this.broadcast();
@@ -373,6 +442,8 @@ export class Host {
     this.conns.watch(peer);
     if (seat) {
       seat.connected = true;
+      this.awaySince.delete(cid);
+      this.keepSeat(cid);
       seat.avatar = avatar ?? seat.avatar;
       // (a tournament's names are the ones its players registered with)
       if (!this.lobby.started && !this.event) seat.name = name.slice(0, 20);
@@ -420,19 +491,49 @@ export class Host {
     return this.conns.pings(this.lobby.seats);
   }
 
-  private peerLeft(peer: string) {
+  /** A connection has gone (`bye`: they left on purpose). */
+  private peerLeft(peer: string, bye = false) {
     const cid = this.conns.drop(peer);
     const seat = this.lobby.seats.find((s) => s.id === cid);
     if (seat && !this.conns.reaches(seat.id)) {
       seat.connected = false;
-      // before the game starts, leaving frees the seat (and maybe a place for someone sitting out)
+      this.awaySince.set(seat.id, Date.now());
+      // before the game starts, leaving frees the seat (and maybe a place for someone sitting out);
+      // a phone that only dropped keeps it a while, and its place in the teams with it
       // (a tournament's seats are kept for their players: the director decides who sits where)
       if (!this.lobby.started && !this.event) {
-        this.lobby.seats = this.lobby.seats.filter((s) => s !== seat);
-        this.fit();
+        if (bye) this.freeSeat(seat.id);
+        else this.holdSeat(seat.id);
       }
     }
     this.broadcast();
+  }
+  /** Seats whose people have dropped out of the lobby, and when each is given up. */
+  private leaving = new Map<string, ReturnType<typeof setTimeout>>();
+  /** When each person not here now was last here (none: not since this phone began hosting). */
+  private awaySince = new Map<string, number>();
+  private goneFor(cid: string) {
+    return Date.now() - (this.awaySince.get(cid) ?? this.opened);
+  }
+  private readonly opened = Date.now();
+  private holdSeat(cid: string) {
+    if (this.leaving.has(cid)) return;
+    const giveUp = () => {
+      this.leaving.delete(cid);
+      if (this.closed || this.lobby.started || this.event || this.lobby.seats.find((s) => s.id === cid)?.connected !== false) return;
+      this.freeSeat(cid);
+      this.broadcast();
+    };
+    this.leaving.set(cid, setTimeout(giveUp, LOBBY_SEAT_MS));
+  }
+  private keepSeat(cid: string) {
+    clearTimeout(this.leaving.get(cid));
+    this.leaving.delete(cid);
+  }
+  private freeSeat(cid: string) {
+    this.keepSeat(cid);
+    this.lobby.seats = this.lobby.seats.filter((s) => s.id !== cid);
+    this.fit();
   }
 
   // ---- actions ----------------------------------------------------------------------------
@@ -890,7 +991,7 @@ export class Host {
     // (the new host starts on this table's game and settings: they can pick another)
     const game = { id: this.lobby.gameId, options: { ...this.lobby.options } };
     for (const s of going)
-      this.sendTo(s.id, {
+      this.sendOff(s.id, {
         t: 'move',
         code,
         host: s.id === newHost,
@@ -909,7 +1010,15 @@ export class Host {
   goBack() {
     const parent = this.lobby.parent;
     if (!parent || this.lobby.started) return;
-    for (const s of this.lobby.seats) if (!s.bot && !s.host) this.sendTo(s.id, { t: 'move', code: parent, back: true, night: this.lobby.night });
+    for (const s of this.lobby.seats)
+      if (!s.bot && !s.host) this.sendOff(s.id, { t: 'move', code: parent, back: true, night: this.lobby.night ?? { games: [] } });
+  }
+
+  /** People sent to another table, and what they were told: again, if they turn up here not having heard (see greet). */
+  private sentOff = new Map<string, { msg: HostMsg; at: number }>();
+  private sendOff(cid: string, msg: HostMsg) {
+    this.sentOff.set(cid, { msg, at: Date.now() });
+    this.sendTo(cid, msg);
   }
 
   /** Players back from a split-off table: add the games they finished there to tonight's tally. */
@@ -943,9 +1052,16 @@ export class Host {
 
   removeSeat(id: string) {
     if (this.lobby.started || this.event) return;
-    this.lobby.seats = this.lobby.seats.filter((s) => s.id !== id || s.host);
-    for (const [p, c] of this.peers) if (c === id) this.peers.delete(p);
-    this.fit();
+    if (id === this.hostCid) return;
+    // (told, so their phone doesn't sit looking at a table that no longer talks to it)
+    this.sendTo(id, { t: 'removed' });
+    for (const [p, c] of [...this.peers])
+      if (c === id) {
+        this.conns.forget(p);
+        this.conns.drop(p);
+        this.conns.stranger(p);
+      }
+    this.freeSeat(id);
     this.broadcast();
   }
 
@@ -977,6 +1093,9 @@ export class Host {
   }
 
   start() {
+    // (someone who dropped out of the lobby a while ago isn't dealt in; a moment ago, they're on their way back)
+    if (!this.event && !this.lobby.started)
+      for (const s of [...this.lobby.seats]) if (!s.bot && !s.host && !s.connected && this.goneFor(s.id) > LATE_MS) this.freeSeat(s.id);
     if (this.closed || this.canStart() || this.event?.pending) return;
     const module = rulesFor(this.lobby.gameId);
     if (!module) {
@@ -1014,9 +1133,13 @@ export class Host {
   /** Back to the lobby (not at a tournament table: its director moves it on). */
   endGame() {
     if (this.event) return;
+    // (in the middle of a game: say what happened, rather than the table just vanishing)
+    if (this.state && this.state.phase !== 'gameOver') this.tellAll({ t: 'err', msg: 'The game was ended — back to the lobby' });
     this.closeTwin();
     this.clearGame();
-    this.lobby.seats = this.lobby.seats.filter((s) => s.connected || s.host);
+    // (whoever left during the game has gone; someone whose phone has just dropped has a while to come back)
+    this.lobby.seats = this.lobby.seats.filter((s) => s.connected || s.host || s.bot || this.goneFor(s.id) < LOBBY_SEAT_MS);
+    for (const s of this.lobby.seats) if (!s.connected && !s.host && !s.bot) this.holdSeat(s.id);
     // whoever sat out that game gets priority for the next one
     const played = new Set(this.lobby.playing ?? []);
     for (const s of this.lobby.seats) {
@@ -1281,7 +1404,7 @@ export class Host {
       const people = seats.filter((x) => 'key' in x);
       const room = people.length ? makeRoomCode() : null;
       twin = this.twin = { host: this.twinHost(room), room, label: room ? 'Table 2' : 'Bots', match: 0, seats, key, snap: null };
-      for (const p of people) this.sendTo(p.id, { t: 'move', code: room! });
+      for (const p of people) this.sendOff(p.id, { t: 'move', code: room! });
     }
     twin.match++;
     twin.key = key;
@@ -1296,9 +1419,29 @@ export class Host {
     if (!twin) return;
     this.twin = null;
     // (to everyone in its room: a phone too busy to answer for a while has been counted gone there, but still hears it)
-    twin.host.tellAll({ t: 'move', code: this.lobby.code, back: true });
-    // (the moves get away first)
-    setTimeout(() => twin.host.close(), 500);
+    this.sentOff.clear();
+    twin.host.sendBack(this.lobby.code);
+    twin.host.retire();
+  }
+
+  /** Everyone in this table's room goes to `code` (the other table of a duplicate match, over). */
+  sendBack(code: string) {
+    const msg: HostMsg = { t: 'move', code, back: true };
+    for (const s of this.lobby.seats) if (!s.bot && !s.host) this.sentOff.set(s.id, { msg, at: Date.now() });
+    this.tellAll(msg);
+  }
+
+  /**
+   * Everyone has been sent on: nothing more happens here, but the table stays up a little while, to
+   * tell anyone whose phone was out of reach when they turn up.
+   */
+  retire(ms = LINGER_MS) {
+    this.onLocalView = null;
+    this.onLocalError = () => {};
+    this.onPersist = () => {};
+    this.onBroadcast = () => {};
+    this.bots.stop();
+    setTimeout(() => this.close(), ms);
   }
 
   /**
@@ -1377,6 +1520,7 @@ export class Host {
     this.twin?.host.close();
     this.twin = null;
     if (this.graceTimer) clearTimeout(this.graceTimer);
+    for (const cid of [...this.leaving.keys()]) this.keepSeat(cid);
     this.bots.stop();
     for (const peer of this.conns.known) this.conns.forget(peer);
     this.backups.stop();
@@ -1393,6 +1537,7 @@ export class Host {
     const view: View = {
       v: this.v,
       hid: this.hid,
+      acks: true,
       lobby: this.lobby,
       you: s ? seat : -1,
       state: s && m ? redact(m, s, seat) : null,

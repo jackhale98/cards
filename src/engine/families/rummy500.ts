@@ -222,6 +222,9 @@ export function rummy500Family(config: GameConfig): GameModule<Rummy500Data> {
     return p.filter((c, i) => i === p.length - 1 || canUse(c, [...own, ...p.slice(i)], s.data.melds));
   }
 
+  /** The card just taken off the pile can't go straight back, unless it's all that's left to throw. */
+  const mayDiscard = (s: S, seat: number, card: string) => card !== s.data.justTook || hand(s, seat).cards.length === 1;
+
   /** Lay each player's melds out in front of them, meld by meld. */
   function relayout(s: S) {
     s.players.forEach((_, i) => {
@@ -334,6 +337,9 @@ export function rummy500Family(config: GameConfig): GameModule<Rummy500Data> {
     }
     for (const c of cards) d.scoredBy[c] = seat;
     if (d.mustMeld && cards.includes(d.mustMeld)) d.mustMeld = null;
+    // the card taken from deep in the pile must still have somewhere to go: it can't be discarded round
+    if (d.mustMeld)
+      assertRule(canUse(d.mustMeld, ids(hand(s, seat)), d.melds), `That would leave the ${cardName(d.mustMeld)} you took nowhere to go: meld it first`);
     d.received[seat] = d.received[seat].filter((c) => !cards.includes(c));
     relayout(s);
     checkOut(s, seat);
@@ -461,7 +467,8 @@ export function rummy500Family(config: GameConfig): GameModule<Rummy500Data> {
       const out: ActionSpec[] = [{ type: 'meld', label: 'Meld', style: 'primary', select: { min: 3, max: own.length, cards: own } }];
       const tableCards = d.melds.flatMap((m) => m.cards);
       if (tableCards.length) out.push({ type: 'layoff', label: 'Lay off', select: { min: 2, max: own.length + 1, cards: [...own, ...tableCards] } });
-      if (!d.mustMeld) out.push({ type: 'discard', label: 'Discard', quick: 'swipe', select: { min: 1, max: 1, cards: own.filter((c) => c !== d.justTook) } });
+      if (!d.mustMeld)
+        out.push({ type: 'discard', label: 'Discard', quick: 'swipe', select: { min: 1, max: 1, cards: own.filter((c) => mayDiscard(s, seat, c)) } });
       return out;
     },
 
@@ -584,7 +591,7 @@ export function rummy500Family(config: GameConfig): GameModule<Rummy500Data> {
           assertRule(!d.mustMeld, `Meld the ${d.mustMeld ? cardName(d.mustMeld) : ''} you took first`);
           const card = a.cards?.[0];
           assertRule(card && ids(hand(s, seat)).includes(card), 'Choose a card to discard');
-          assertRule(card !== d.justTook, 'You can’t throw back the card you just took');
+          assertRule(mayDiscard(s, seat, card!), 'You can’t throw back the card you just took');
           moveCards(s, `hand:${seat}`, 'discard', [card], { up: true });
           d.justTook = null;
           d.received[seat] = [];

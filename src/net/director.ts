@@ -100,7 +100,10 @@ export class Director {
     if (this.event.phase === 'between') this.schedule();
     this.clock();
     // (poker: a re-seat it was waiting for when it went, planned again: the tables held then say so again)
-    if (isMtt(this.event)) this.plan();
+    if (isMtt(this.event)) {
+      this.plan();
+      for (const [n, link] of this.links) if (!this.reseating?.tables.includes(n)) link.hold(false);
+    }
   }
   private resumed = false;
 
@@ -163,6 +166,11 @@ export class Director {
     this.listen(link, r, t);
     this.links.set(table, link);
     was.close();
+    if (this.reseating?.tables.includes(table)) {
+      link.hold(true);
+      if (link.idle()) this.reseating.held.add(table);
+      this.reseat();
+    }
     this.share(r, t);
     this.changed();
   }
@@ -218,7 +226,11 @@ export class Director {
   }
 
   private listen(link: TableLink, r: Round, t: TableRound) {
-    link.onNews = (n) => this.news(r.n, t.table, n);
+    link.onNews = (n) => {
+      // (a table re-seated since, saying again that it was held, its first word's answer lost: not its new game's word)
+      if (n.kind === 'held' && this.links.get(t.table) !== link) return;
+      this.news(r.n, t.table, n);
+    };
   }
 
   private closeTables() {

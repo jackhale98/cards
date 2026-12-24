@@ -94,6 +94,29 @@ describe('rummy 500', () => {
     expect(s.turn).toBe(2);
   });
 
+  it('refuses a meld that would leave the card taken from deep in the pile nowhere to go', () => {
+    const s = rig();
+    s.zones['hand:1'].cards = ['9C', '9D', '8C', '7C', 'KS'].map((id) => ({ id }));
+    s.zones.discard.cards = ['9H', 'JD'].map((id) => ({ id, up: true }));
+    g.apply(s, 1, { type: 'take', cards: ['9H'] });
+    // the 9♣ in a run would leave the 9♥ stuck, and a player who must meld it can't discard
+    expect(() => g.apply(structuredClone(s), 1, { type: 'meld', cards: ['7C', '8C', '9C'] })).toThrow(/nowhere to go/);
+    g.apply(s, 1, { type: 'meld', cards: ['9C', '9D', '9H'] });
+    expect(g.actions(s, 1).some((a) => a.type === 'discard')).toBe(true);
+  });
+
+  it('the card just taken can be thrown back when it’s the last one held: there’s nothing else to do', () => {
+    const s = rig();
+    s.zones['hand:1'].cards = [{ id: '8H' }];
+    s.data.melds = [{ id: 1, owner: 0, kind: 'run', cards: ['5H', '6H', '7H'], as: {} } as never];
+    g.apply(s, 1, { type: 'take', cards: ['JD'] });
+    g.apply(s, 1, { type: 'layoff', cards: ['8H', '7H'] });
+    expect(ids(s, 'hand:1')).toEqual(['JD']);
+    expect(g.actions(s, 1).find((a) => a.type === 'discard')!.select!.cards).toEqual(['JD']);
+    g.apply(s, 1, { type: 'discard', cards: ['JD'] });
+    expect(s.phase).toBe('handOver');
+  });
+
   it('ends the hand when someone goes out, scoring melds minus hands', () => {
     const s = rig();
     s.zones['hand:1'].cards = ['7H', '8H', 'KS'].map((id) => ({ id }));

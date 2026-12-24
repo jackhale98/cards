@@ -21,6 +21,7 @@ test('the host’s device can be the table screen instead of a player', async ({
   // and it remembers: the menu's Back to lobby still works from the screen
   await page.click('button[aria-label="Menu"]');
   await page.click('text=Back to lobby');
+  await page.click('text=End this game for everyone?');
   await expect(page.locator('.this-device button.on')).toHaveText('Table screen');
 });
 
@@ -51,5 +52,6 @@ test('a phone runs the table for a host that is the table screen', async ({ cont
   // and back to the lobby from the phone's menu
   await phone.click('button[aria-label="Menu"]');
   await phone.click('text=Back to lobby');
+  await phone.click('text=End this game for everyone?');
   await expect(laptop.locator('.lobby')).toBeVisible();
 });

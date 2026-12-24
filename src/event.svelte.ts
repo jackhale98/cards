@@ -200,11 +200,11 @@ export class Events {
     this.link = link;
     const show = () => {
       if (this.link !== link) return;
-      if (link.you) saveEntry({ ...id, joined: true, at: Date.now() });
+      if (link.you) saveEntry({ ...id, ...this.entry(code), joined: true, at: Date.now() });
       this.phone = { code, you: link.you, board: link.board?.board ?? null, people: link.board?.people ?? [], refused: link.refused?.why ?? null };
     };
     link.onChange = show;
-    link.onMove = (m) => this.follow(m);
+    link.onMove = (m) => this.follow(m, true);
     show();
   }
   closePhone() {
@@ -233,12 +233,14 @@ export class Events {
 
   /**
    * A move, from the director or passed on by a table's host: checked with this phone's secret,
-   * then followed: to a table (to host it, or sit at it), or back to the event to wait.
+   * then followed: to a table (to host it, or sit at it), or back to the event to wait. `direct`:
+   * from the director itself, which always sends its latest: a round earlier than ours is a standby
+   * that took over from an older copy, and that round is being played again.
    */
-  follow(m: SignedMove) {
+  follow(m: SignedMove, direct = false) {
     const e = this.entry(m.event);
     if (!e || !isOurMove(e, m)) return;
-    if (e.move && (m.round < e.move.round || (m.round === e.move.round && m.room === e.move.room && m.table === e.move.table))) return;
+    if ((e.move && m.round < e.move.round && !direct) || (m.table && location.hash === `#/room/${m.room}`)) return;
     saveEntry({ ...e, move: m, joined: true });
     const go = () => {
       if (m.table === 0) return this.app.go(`/event/${m.event}`);
@@ -371,7 +373,10 @@ export class Events {
         local.onView = () => ref.desk?.viewed(t.table);
         return local;
       },
-      onRound: (r) => ref.desk?.round(r),
+      onRound: (r) => {
+        ref.desk?.round(r);
+        this.backupSoon(true);
+      },
       onOut: (m) => ref.desk?.out(m),
       restore: save?.director,
     });
@@ -389,6 +394,7 @@ export class Events {
       backup: { ...backup, escrow: roomEscrow((c) => open(c)) },
       onStandby: () => this.backupSoon(true),
       takeover: { escrow: roomEscrow((c) => open(c)), hostKey },
+      onTaken: (mine) => this.replaced(code, mine),
     }));
     this.dir = { code, hostKey, backup, director, desk, registry, tables };
     director.onChange = () => {
@@ -584,6 +590,21 @@ export class Events {
     this.directorFor = null;
   }
 
+  /**
+   * Another device directs this tournament now: this one went quiet (asleep, say) and the standby
+   * took over. (`mine`: another page of this device, opened on the same save.) It stops here, and
+   * shows the tournament instead.
+   */
+  private replaced(code: string, mine: boolean) {
+    if (this.dir?.code !== code) return;
+    // (the save is the other page's now; or, taken over, it's of no more use)
+    const kept = mine ? read<DirectorSave | null>(directorKey(code), null) : null;
+    this.endDirecting(!mine);
+    if (kept) write(directorKey(code), kept);
+    this.app.say(mine ? 'This tournament is open in another tab' : 'Another device is directing the tournament now');
+    this.app.go(mine ? '/' : `/display/${code}`);
+  }
+
   private refresh() {
     const d = this.dir;
     if (!d) return;
@@ -662,7 +683,7 @@ export class Events {
     const open = await eventRooms(this.app.net);
     if (this.standingFor !== code) return;
     const link = new EventLink((c) => open(c), { code, cid: `standby:${this.app.cid}`, name: 'Standby', secret: newSecret() }, { standby: token });
-    this.standbyLink = { link, token };
+    this.standbyLink = { link, token, hostKey: crypto.randomUUID() };
     const kept = read<StandbyCopy | null>(standbyKey(code), null);
     let copy = kept?.token === token ? kept : null;
     const show = () => {
@@ -698,7 +719,8 @@ export class Events {
     this.standby = null;
     this.standingFor = null;
   }
-  private standbyLink: { link: EventLink; token: string } | null = null;
+  /** (`hostKey`: this device's claim on the tournament's rooms, the same however often it has to ask for them.) */
+  private standbyLink: { link: EventLink; token: string; hostKey: string } | null = null;
   private standbyTimer: ReturnType<typeof setInterval> | null = null;
   private standingFor: string | null = null;
 
@@ -714,7 +736,7 @@ export class Events {
     if (!s || !sb || s.taking || !copy || copy.token !== sb.token) return;
     this.standby = { ...s, taking: true, error: null };
     const open = await eventRooms(this.app.net);
-    const got = await takeOver({ code: s.code, blob: copy.blob, token: copy.token, escrow: roomEscrow((c) => open(c)), hostKey: crypto.randomUUID() });
+    const got = await takeOver({ code: s.code, blob: copy.blob, token: copy.token, escrow: roomEscrow((c) => open(c)), hostKey: sb.hostKey });
     if ('error' in got) {
       if (this.standby) this.standby = { ...this.standby, taking: false, error: TAKEOVER_WHY[got.error] ?? 'Couldn’t take over the tournament' };
       return;

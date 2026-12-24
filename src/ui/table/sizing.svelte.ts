@@ -52,6 +52,8 @@ export class TableSizing {
   tableH = $state(0);
   /** The hand's summary under the middle, and in the side column. */
   recapH = $state(0);
+  /** The row saying who has dropped out (0: nobody has). */
+  droppedH = $state(0);
   sideRecapH = $state(0);
   /** The last move's line (it can wrap), measured when last shown (see TableStatus). */
   lastH = $state(0);
@@ -190,7 +192,7 @@ export class TableSizing {
       headlineAbove: !!i.headline && !i.side,
       lastH: this.lastH,
       meOwnH: this.meOwnH,
-      belowH: i.recapBelow ? this.recapH : 0,
+      belowH: (i.recapBelow ? this.recapH : 0) + (this.droppedH ? this.droppedH + (i.recapBelow ? size.MAIN_GAP : 0) : 0),
       sideRecapH: i.side && i.recapSide ? this.sideRecapH || 40 : 0,
       middle: (cw: number): number => this.middleAt(cw, reserve),
       hasMiddle: i.center.length > 0,

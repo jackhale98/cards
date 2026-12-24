@@ -84,6 +84,22 @@ describe('bridge practice', () => {
     expect(s.data.practice!.tally[0]).toEqual({ book: 0, graded: 1 });
   });
 
+  it('two people: one trying again takes back the other’s later call too, note and all', () => {
+    const s = g.setup([{ name: 'Ann' }, { name: 'B', bot: true }, { name: 'Cat' }, { name: 'D', bot: true }], 3, { practice: 1, system: 1 }) as S;
+    const wrong = (book: string) => (book === '1C' ? '1D' : '1C');
+    expect(s.turn).toBe(0);
+    g.apply(s, 0, act(wrong(bookCall(s))) as never);
+    g.apply(s, 1, { type: 'decline' });
+    g.apply(s, 2, act('7N') as never);
+    expect(s.data.practice!.notes[2]).not.toBeNull();
+    g.apply(s, 0, { type: 'practiceRetry' });
+    expect(s.data.calls).toEqual([]);
+    // Cat's call has gone: there's nothing of theirs to try again (it left holes in the auction)
+    expect(s.data.practice!.notes[2]).toBeNull();
+    expect(g.actions(s, 2).map((a) => a.type)).not.toContain('practiceRetry');
+    expect(() => g.apply(s, 2, { type: 'practiceRetry' })).toThrow();
+  });
+
   it('only a person’s first call of the deal is graded; a new practice deal starts the next one', () => {
     const s = table(1, 5);
     g.apply(s, 0, act(bookCall(s)) as never);

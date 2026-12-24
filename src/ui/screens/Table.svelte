@@ -469,13 +469,16 @@
   const me = $derived(you >= 0 ? s.players[you] : null);
   /** Players who have dropped out mid-game with nobody playing for them: a bot can, until they're back. */
   const dropped = $derived(
-    game.bot && !display && !replay
+    game.bot && !display && !replay && app.connected && !app.offline
       ? s.players.flatMap((p, seat) => {
           const ls = lobbySeat(seat);
           return ls && !ls.bot && !ls.connected && !ls.standIn ? [{ seat, name: p.name }] : [];
         })
       : [],
   );
+  $effect(() => {
+    if (!dropped.length) sz.droppedH = 0;
+  });
   /** The game hand by hand (see Lobby.scores): worth a chart once a hand or two is in. */
   const history = $derived(view.lobby.scores && view.lobby.scores.totals.length >= 2 ? view.lobby.scores : null);
   /**
@@ -598,7 +601,8 @@
       </div>{/if}
     {#if !side}{@render tableStatus()}{/if}
     {#if dropped.length}
-      <div class="dropped" role="status">
+      <!-- (a row of its own, which the sizes make room for: it's what the table is waiting on, so it stays until it's settled) -->
+      <div class="dropped" role="status" bind:offsetHeight={sz.droppedH}>
         <span>{dropped.map((d) => d.name).join(' and ')} {dropped.length > 1 ? 'have' : 'has'} dropped out.</span>
         <button class="btn" onclick={() => dropped.forEach((d) => app.act({ type: STAND_IN, seat: d.seat }))}>
           {dropped.length > 1 ? 'Let bots play' : 'Let a bot play'}
@@ -697,7 +701,7 @@
       chips={showChips}
       hint={status.hint}
       react={reacts[you]}
-      away={view.lobby.seats.some((x) => x.id === app.cid) ? 'Sitting this one out — you’re in the next game' : 'Watching'}
+      away={view.lobby.seats.some((x) => x.id === app.cid) ? 'Sitting this one out — the host can deal you in from the lobby' : 'Watching'}
       {side}
       {handMode}
       recap={recap && !(showBanner && status.banner) ? recap : null}
@@ -1005,29 +1009,25 @@
   }
   /* (over the top of the middle: it's what the table is waiting on) */
   .dropped {
-    position: absolute;
-    z-index: 6;
-    top: 4px;
-    left: 50%;
-    transform: translateX(-50%);
+    flex: none;
     display: flex;
     align-items: center;
     gap: 0.6rem;
     max-width: calc(100% - 16px);
-    padding: 0.3rem 0.35rem 0.3rem 0.9rem;
-    border-radius: 999px;
+    padding: 0.2rem 0.25rem 0.2rem 0.9rem;
+    border-radius: 18px;
     background: rgba(201, 154, 46, 0.95);
     color: #2a1d05;
     font-weight: 600;
     font-size: 0.82rem;
   }
   .dropped span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-width: 0;
+    line-height: 1.25;
   }
   .dropped .btn {
-    padding: 0.3rem 0.8rem;
+    min-height: 40px;
+    padding: 0.2rem 0.8rem;
     font-size: 0.8rem;
     white-space: nowrap;
   }
