@@ -2,7 +2,7 @@ import { addEntrant, currentRound, isDuplicate, personalView, showable, standing
 import { open } from '../backup';
 import type { HostSnapshot } from '../host';
 import { isSecret, prove, same, signMove, type SignedMove } from '../eventCrypto';
-import { EVENT_PROTOCOL, MAX_COPY, type BoardBody, type BoardShow, type EventInMsg, type EventOutMsg } from '../eventProtocol';
+import { EVENT_PROTOCOL, MAX_COPY, type BoardBody, type BoardShow, type EventInMsg, type EventOutMsg, type SealedTable } from '../eventProtocol';
 import { diff, type Op } from '../patch';
 import type { Director } from '../director';
 import type { EventSeat } from '../host/event';
@@ -11,7 +11,7 @@ import type { Transport } from '../transport';
 import type { Registry } from './registry';
 import { Pacer } from './pacer';
 import { RemoteTable, type RemoteDesk, type SavedRemote } from './remote';
-import { ALIVE_EVERY_MS, type Escrow } from './standby';
+import { ALIVE_EVERY_MS, BACKUP_EVERY_MS, sealTable, type Escrow } from './standby';
 
 /**
  * The director's desk: its rooms, where phones sign up (and come back to find their table),
@@ -238,9 +238,21 @@ export class Desk implements RemoteDesk {
         p.kind = 'standby';
         this.sendBoard(room, peer, p, this.screenBoard());
         if (this.copy) this.send(room, peer, { t: 'evBackup', ...this.copy });
+        // (it asks for the tables' backups it hasn't got: back after a reload, it has most of them)
+        this.send(room, peer, this.here());
+        this.tablesSoon();
         this.alive();
         this.o.onStandby?.();
         return;
+      case 'evMissing':
+        // (once a second at most: it could be everything)
+        if (p.kind !== 'standby' || !Array.isArray(msg.tables) || Date.now() - (p.resyncAt ?? 0) < 1000) return;
+        p.resyncAt = Date.now();
+        if (msg.copy === true && this.copy) this.send(room, peer, { t: 'evBackup', ...this.copy });
+        return this.sendTables(
+          [...this.remotes.values()].filter((t) => msg.tables.includes(t.table)),
+          (m) => this.send(room, peer, m),
+        );
       case 'evPartner':
         if (p.kind !== 'player' || !p.cid || this.event.phase !== 'registering') return;
         this.o.registry.setPartner(p.cid, typeof msg.with === 'string' ? msg.with : null);
@@ -261,6 +273,7 @@ export class Desk implements RemoteDesk {
         if (p.kind !== 'table' || !p.table || typeof msg.blob !== 'string' || msg.blob.length > MAX_COPY || !Number.isInteger(msg.v)) return;
         if (typeof msg.token !== 'string' || !msg.token || msg.token.length > 128) return;
         p.table.backup = { blob: msg.blob, v: msg.v, token: msg.token };
+        this.tablesSoon();
         // (kept with the tournament: see DeskSaved)
         return this.o.onChange?.();
       case 'evLeaving': {
@@ -755,12 +768,71 @@ export class Desk implements RemoteDesk {
   sendBackup(blob: string): boolean {
     if (blob.length > MAX_COPY) return false;
     this.copy = { blob, at: Date.now() };
-    for (const room of this.rooms.values())
-      for (const [peer, p] of room.peers) if (p.kind === 'standby') this.send(room, peer, { t: 'evBackup', ...this.copy });
+    this.tellStandbys({ t: 'evBackup', ...this.copy });
     return true;
   }
   get copiedAt(): number | null {
     return this.copy?.at ?? null;
+  }
+
+  private tellStandbys(msg: EventOutMsg) {
+    for (const room of this.rooms.values()) for (const [peer, p] of room.peers) if (p.kind === 'standby') this.send(room, peer, msg);
+  }
+
+  /** The director's here, and what a standby should have by now: it asks for whatever was lost on the way (evMissing). */
+  private here(): EventOutMsg {
+    // (0: none sealed yet. A director just back may not even have it, its save from just before: what the standby has is good till then)
+    const tables = [...this.remotes.values()].map((t): [number, number] => [t.table, t.copy?.at ?? 0]);
+    return { t: 'evAlive', copy: this.copy?.at, tables };
+  }
+
+  private tablesTimer: ReturnType<typeof setTimeout> | null = null;
+  private tablesAt = 0;
+  /**
+   * The tables' new backups, to the standbys (if any): each as it comes, at most every so often, so
+   * that a table whose host goes when the director does can still be taken over.
+   */
+  private tablesSoon() {
+    const key = this.o.backup?.key;
+    if (!key || this.tablesTimer || this.closed || !this.standbys()) return;
+    this.tablesTimer = setTimeout(
+      () => {
+        this.tablesTimer = null;
+        this.tablesAt = Date.now();
+        void this.sealTables(key);
+      },
+      Math.max(0, this.tablesAt + BACKUP_EVERY_MS - Date.now()),
+    );
+  }
+  private async sealTables(key: string) {
+    const due = [...this.remotes.values()].filter((t) => t.room && t.backup && t.copy?.of !== t.backup);
+    try {
+      await Promise.all(
+        due.map(async (t) => {
+          const of = t.backup!;
+          t.copy = { of, blob: await sealTable({ table: t.table, round: t.round, room: t.room!, backup: of }, key), at: Date.now() };
+        }),
+      );
+    } catch (e) {
+      console.warn('Couldn’t seal the tables’ backups for the standby', e);
+    }
+    if (!this.closed) this.sendTables(due, (m) => this.tellStandbys(m));
+  }
+  /** (as many to a message as the relay passes on) */
+  private sendTables(tables: RemoteTable[], send: (msg: EventOutMsg) => void) {
+    let some: ({ table: number } & SealedTable)[] = [];
+    let size = 0;
+    for (const t of tables) {
+      if (!t.copy || t.copy.blob.length > MAX_COPY) continue;
+      if (size + t.copy.blob.length > MAX_COPY) {
+        send({ t: 'evTables', tables: some });
+        some = [];
+        size = 0;
+      }
+      some.push({ table: t.table, at: t.copy.at, blob: t.copy.blob });
+      size += t.copy.blob.length;
+    }
+    if (some.length) send({ t: 'evTables', tables: some });
   }
 
   /** While a standby is linked: a word every so often, so it can tell the director's still here (a timer only then). */
@@ -772,7 +844,7 @@ export class Desk implements RemoteDesk {
         this.aliveTimer = null;
         return;
       }
-      for (const room of this.rooms.values()) for (const [peer, p] of room.peers) if (p.kind === 'standby') this.send(room, peer, { t: 'evAlive' });
+      this.tellStandbys(this.here());
     }, ALIVE_EVERY_MS);
   }
 
@@ -804,9 +876,8 @@ export class Desk implements RemoteDesk {
 
   /**
    * For the director's save: with each table's latest backup, sealed, so that a table whose host is
-   * gone by the time the director's back can still be taken over. A standby's copy (`standby`)
-   * goes over the network every few seconds, so it has only those whose host isn't linked up now:
-   * the rest send a standby that takes over their latest.
+   * gone by the time the director's back can still be taken over. (A standby's copy, `standby`,
+   * goes over the network every few seconds, so it has none: it's sent each new one: see tablesSoon.)
    */
   saved(standby = false): DeskSaved {
     return {
@@ -822,7 +893,7 @@ export class Desk implements RemoteDesk {
               hostCid: t.hostCid!,
               tried: [...t.tried],
               linkedUp: t.linkedUp,
-              ...(t.backup && !(standby && t.link) ? { backup: t.backup } : {}),
+              ...(t.backup && !standby ? { backup: t.backup } : {}),
             },
           ]),
       ),
@@ -835,6 +906,7 @@ export class Desk implements RemoteDesk {
     if (this.boardTimer) clearTimeout(this.boardTimer);
     if (this.liveTimer) clearInterval(this.liveTimer);
     if (this.aliveTimer) clearInterval(this.aliveTimer);
+    if (this.tablesTimer) clearTimeout(this.tablesTimer);
     if (this.quietTimer) clearInterval(this.quietTimer);
     for (const t of this.timers) clearTimeout(t);
     for (const r of this.rooms.values()) {

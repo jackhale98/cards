@@ -1,6 +1,6 @@
 import type { TableRound } from '../../engine/events';
 import type { OtherResult, TableChange } from '../../engine/types';
-import type { EventOutMsg, TableTile } from '../eventProtocol';
+import type { EventOutMsg, SealedTable, TableTile } from '../eventProtocol';
 import type { EventTable, TableNews } from '../host/event';
 import type { View } from '../protocol';
 import type { TableLink } from './tables';
@@ -59,6 +59,8 @@ export class RemoteTable implements TableLink {
   heardAt = 0;
   /** Its latest backup, from its host. */
   backup: TableBackup | null = null;
+  /** …and as last sealed for a standby (`of`: the backup in it). */
+  copy: (SealedTable & { of: TableBackup }) | null = null;
   /** Its host said it was leaving, and nobody has linked up as its host since. */
   left = false;
   /** Being taken over by the director now; and not to be tried again before this time (see Desk.adopt). */

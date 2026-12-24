@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { handCards } from './cards';
 
 test.setTimeout(240_000);
 
@@ -10,7 +11,7 @@ test.setTimeout(240_000);
  */
 const URL = '/?net=local&seed=7&still';
 
-type Hooks = { __phase?: () => string | null; __round?: () => number | null; __advance: (n: number) => number };
+type Hooks = { __phase?: () => string | null; __round?: () => number | null; __advance: (n: number) => number; __eventStep: (n: number) => number };
 const hosting = (p: Page) =>
   p.evaluate(() => {
     const w = window as unknown as Hooks;
@@ -32,7 +33,8 @@ async function playOut(phones: Page[], round: number) {
     .toBe(true);
 }
 
-test('a standby director takes over when the director’s tab closes, and the tournament goes on', async ({ context }) => {
+/** A director's tab with a Swiss of Gin set up (`n` rounds), and a second tab standing by from its link, with a copy. */
+async function directorAndStandby(context: BrowserContext, n: number) {
   const director = await context.newPage();
   await director.setViewportSize({ width: 1280, height: 800 });
   await director.goto(URL);
@@ -41,8 +43,8 @@ test('a standby director takes over when the director’s tab closes, and the to
   await director.getByLabel('Game', { exact: true }).selectOption('gin-rummy');
   await expect(director.getByText('Directing · Gin Rummy')).toBeVisible({ timeout: 20_000 });
   const rounds = director.locator('.opt', { hasText: 'Rounds' });
-  for (let i = 0; i < 5 && Number(await rounds.locator('b').textContent()) !== 2; i++)
-    await rounds.getByRole('button', { name: Number(await rounds.locator('b').textContent()) < 2 ? 'More rounds' : 'Fewer rounds' }).click();
+  for (let i = 0; i < 5 && Number(await rounds.locator('b').textContent()) !== n; i++)
+    await rounds.getByRole('button', { name: Number(await rounds.locator('b').textContent()) < n ? 'More rounds' : 'Fewer rounds' }).click();
   const code = (await director.locator('.code').getAttribute('aria-label'))!.replace('Code ', '');
 
   // the standby: a second tab opens the link from the director's sheet
@@ -55,18 +57,25 @@ test('a standby director takes over when the director’s tab closes, and the to
   await expect(standby.getByText('Copy of the tournament from')).toBeVisible({ timeout: 20_000 });
   await expect(director.getByText('A device is standing by, with a copy.')).toBeVisible();
   await director.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  return { director, standby, code };
+}
 
+/** A phone signed up for the tournament. */
+async function signUp(context: BrowserContext, code: string, name: string) {
+  const p = await context.newPage();
+  await p.setViewportSize({ width: 852, height: 393 });
+  await p.goto(URL);
+  await p.fill('input[aria-label="Your name"]', name);
+  await p.fill('input[aria-label="Table code"]', code);
+  await p.getByRole('button', { name: 'Sign me up' }).click();
+  await expect(p.getByText("You're in.")).toBeVisible();
+  return p;
+}
+
+test('a standby director takes over when the director’s tab closes, and the tournament goes on', async ({ context }) => {
+  const { director, standby, code } = await directorAndStandby(context, 2);
   const phones: Page[] = [];
-  for (const name of ['Ann', 'Bo']) {
-    const p = await context.newPage();
-    await p.setViewportSize({ width: 852, height: 393 });
-    await p.goto(URL);
-    await p.fill('input[aria-label="Your name"]', name);
-    await p.fill('input[aria-label="Table code"]', code);
-    await p.getByRole('button', { name: 'Sign me up' }).click();
-    await expect(p.getByText("You're in.")).toBeVisible();
-    phones.push(p);
-  }
+  for (const name of ['Ann', 'Bo']) phones.push(await signUp(context, code, name));
   await expect(director.locator('.people li')).toHaveCount(2);
   await director.getByRole('button', { name: 'Start the tournament' }).click();
   for (const p of phones) await expect(p.locator('.table')).toBeVisible({ timeout: 20_000 });
@@ -85,4 +94,40 @@ test('a standby director takes over when the director’s tab closes, and the to
   await standby.getByRole('button', { name: 'Finish' }).click({ timeout: 30_000 });
   await expect(standby.getByText('Final standings')).toBeVisible();
   for (const p of phones) await expect(p.getByText("That's the tournament!")).toBeVisible({ timeout: 20_000 });
+});
+
+test('the director’s tab and a table’s host’s close together: the standby carries on that table too, and its player comes back to it', async ({ context }) => {
+  const { director, standby, code } = await directorAndStandby(context, 1);
+  // (nobody else is at their table to take it over: Ann plays a bot)
+  const ann = await signUp(context, code, 'Ann');
+  await director.getByRole('button', { name: 'Add a bot' }).click();
+  await expect(director.locator('.people li')).toHaveCount(2);
+  await director.getByRole('button', { name: 'Start the tournament' }).click();
+  await expect(ann.locator('.table')).toBeVisible({ timeout: 20_000 });
+  await expect.poll(async () => (await hosting(ann))?.round, { timeout: 20_000 }).toBe(1);
+  await ann.evaluate(() => (window as unknown as Hooks).__advance(6));
+  // the standby has the table's backup within a few seconds
+  await expect.poll(() => standby.evaluate((c) => localStorage.getItem(`cards.standby.${c}.tables`), code), { timeout: 20_000 }).toBeTruthy();
+
+  await Promise.all([director.close(), ann.close()]);
+  await standby.getByRole('button', { name: 'Take over directing' }).click({ timeout: 60_000 });
+  await expect(standby.getByText('Directing · Gin Rummy')).toBeVisible({ timeout: 20_000 });
+  // once its host has had time to be back, the table's hosted here: its game moves on
+  await expect.poll(() => standby.evaluate(() => (window as unknown as Hooks).__eventStep(1)), { timeout: 90_000, intervals: [2000] }).toBeGreaterThan(0);
+  // Ann opens the app again: back to the tournament, and their seat at the table
+  const back = await context.newPage();
+  await back.setViewportSize({ width: 852, height: 393 });
+  await back.goto(`${URL}#/event/${code}`);
+  await expect(back.locator('.table')).toBeVisible({ timeout: 20_000 });
+  await expect(handCards(back).first()).toBeVisible();
+  await expect
+    .poll(
+      async () => {
+        await standby.evaluate(() => (window as unknown as Hooks).__eventStep(400));
+        return standby.getByText('Final standings').isVisible();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  await expect(back.getByText("That's the tournament!")).toBeVisible({ timeout: 20_000 });
 });

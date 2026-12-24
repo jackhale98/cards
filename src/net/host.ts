@@ -1204,15 +1204,7 @@ export class Host {
     const mine = this.keys[me.id];
     this.keys = Object.fromEntries(t.seats.flatMap((m) => (m && 'key' in m ? [[m.id, m.key]] : [])));
     if (mine) this.keys[me.id] = mine;
-    if (this.graceTimer) clearTimeout(this.graceTimer);
-    this.graceTimer = setTimeout(() => {
-      this.graceTimer = null;
-      if (!this.lobby.started) this.start();
-    }, t.grace ?? EVENT_GRACE_MS);
-    void loadRules(carried.id).then(
-      () => this.maybeStart(),
-      () => {},
-    );
+    this.awaitPlayers();
     this.broadcast();
     // anyone already here for one of these seats shows its key to take it (a client id alone is public)
     const reserved = new Set(t.seats.map((m) => (m && 'id' in m ? m.id : null)));
@@ -1255,6 +1247,20 @@ export class Host {
     };
   }
 
+  /** A tournament's table, seated: dealt as soon as everyone's here, or, after a while, with bots for whoever isn't. */
+  private awaitPlayers() {
+    const event = this.event;
+    if (!event || event.pending || event.over || this.lobby.started) return;
+    if (this.graceTimer) clearTimeout(this.graceTimer);
+    this.graceTimer = setTimeout(() => {
+      this.graceTimer = null;
+      if (!this.lobby.started) this.start();
+    }, event.table.grace ?? EVENT_GRACE_MS);
+    void loadRules(this.lobby.gameId).then(
+      () => this.maybeStart(),
+      () => {},
+    );
+  }
   /** A tournament table deals once everyone it's waiting for is here. */
   private maybeStart() {
     if (!this.event || this.closed || this.lobby.started || this.event.over || this.event.pending) return this.broadcast();
@@ -1526,6 +1532,8 @@ export class Host {
   resume() {
     this.broadcast();
     this.bots.pump();
+    // (a tournament's table, not dealt yet: it waits for its players afresh)
+    this.awaitPlayers();
   }
 
   close() {

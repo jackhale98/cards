@@ -4,7 +4,10 @@ import type { Director } from '../src/net/director';
 import { RemoteTable } from '../src/net/director/remote';
 import { sealSave, takeOver, type DirectorSave } from '../src/net/director/standby';
 import { LocalTable } from '../src/net/director/tables';
+import { newSecret } from '../src/net/eventCrypto';
+import { EventLink } from '../src/net/eventLink';
 import type { Host } from '../src/net/host';
+import type { Transport } from '../src/net/transport';
 import { CODE, director, FakeEscrow, Net, Phone, settle } from './eventHarness';
 import './games';
 
@@ -213,8 +216,8 @@ describe('a tournament table on a phone changes hands', () => {
     done();
   }, 60_000);
 
-  /** One table of gin on a phone, a few moves in, whose host's phone then goes for good. */
-  async function hostGone() {
+  /** One table of gin on a phone, a few moves in; its host's phone can then go for good. */
+  async function oneTable() {
     const net = new Net();
     const escrow = new FakeEscrow(net);
     const backup = { key: newBackupKey(), token: newBackupKey(), escrow };
@@ -227,12 +230,9 @@ describe('a tournament table on a phone changes hands', () => {
     const other = phones.find((p) => p !== h)!;
     for (let i = 0; i < 6; i++) h.host!.step();
     await settle(35_000);
-    // (its host still there: the director keeps its backup; a standby's copy, sent every few seconds, needn't)
+    // (the director's save has its backup; a standby's copy, sent every few seconds, hasn't: that comes apart)
     expect(first.save().desk.tables[1].backup).toMatchObject({ token: expect.any(String) });
     expect(first.save(true).desk.tables[1].backup).toBeUndefined();
-    h.sleep();
-    await settle(1000);
-    expect(first.save(true).desk.tables[1].backup).toEqual(first.save().desk.tables[1].backup);
     const stop = async () => {
       first.desk.close();
       first.d.close();
@@ -254,21 +254,165 @@ describe('a tournament table on a phone changes hands', () => {
       second.desk.close();
       second.d.close();
     };
-    return { net, escrow, backup, first, stop, carriesOn };
+    /** A second device standing by, as the app does. */
+    const standBy = (kept: EventLink['tables'] = {}) => {
+      const link = new EventLink(net.open, { code: CODE, cid: 'standby:1', name: 'Standby', secret: newSecret() }, { standby: backup.token });
+      link.tables = kept;
+      return link;
+    };
+    /** Its takeover, from the copy and the tables' backups it has. */
+    const takesOver = async (standby: EventLink, copy: string) => {
+      const { tables } = standby;
+      standby.close();
+      const save = (await takeOver({ code: CODE, blob: copy, tables, token: backup.token, escrow, hostKey: 'new-host' })) as DirectorSave;
+      await carriesOn(director(net, { rounds: 1 }, { restore: save, backup }));
+    };
+    return { net, backup, first, h, stop, carriesOn, standBy, takesOver };
   }
 
+  it('a table’s host goes before the cards were dealt: the director hosts it and deals, with a bot for whoever never comes', async () => {
+    const { net, first, h, stop } = await oneTable();
+    // (the backups its host sent before its seating came, and before the deal)
+    const early = net.log
+      .map((x) => x.msg as unknown as { t: string; blob: string; v: number; token: string })
+      .filter((m) => m.t === 'evTableBackup')
+      .slice(0, 1);
+    (first.d.link(1) as RemoteTable).backup = early[0];
+    h.sleep();
+    await settle(60_000);
+    const { host } = first.d.link(1) as LocalTable;
+    expect(first.d.link(1)).toBeInstanceOf(LocalTable);
+    expect(host.lobby.seats.map((s) => s.name)).toEqual(expect.arrayContaining(['Ann', 'Bo']));
+    expect(host.state).toBeNull();
+    await settle(95_000);
+    expect(host.state!.players.map((p) => !!p.bot)).toEqual(host.lobby.playing!.map((id) => id === h.id.cid));
+    await stop();
+  }, 60_000);
+
   it('the director reloads after a table’s host has gone: it still takes the table over', async () => {
-    const { net, backup, first, stop, carriesOn } = await hostGone();
+    const { net, backup, first, h, stop, carriesOn } = await oneTable();
+    h.sleep();
+    await settle(1000);
     const save = JSON.parse(JSON.stringify(first.save())) as DirectorSave;
     await stop();
     await carriesOn(director(net, { rounds: 1 }, { restore: save, backup }));
   }, 60_000);
 
   it('a standby takes over after a table’s host has gone: so does it', async () => {
-    const { net, escrow, backup, first, stop, carriesOn } = await hostGone();
+    const { first, h, stop, standBy, takesOver } = await oneTable();
+    const standby = standBy();
+    await settle(1000);
+    h.sleep();
+    await settle(1000);
     const copy = await sealSave(first.save(true));
     await stop();
-    const save = (await takeOver({ code: CODE, blob: copy, token: backup.token, escrow, hostKey: 'new-host' })) as DirectorSave;
-    await carriesOn(director(net, { rounds: 1 }, { restore: save, backup }));
+    await takesOver(standby, copy);
+  }, 60_000);
+
+  it('a table’s host and the director go at the same moment: the standby takes over the table too', async () => {
+    const { first, h, stop, standBy, takesOver } = await oneTable();
+    const standby = standBy();
+    await settle(1000);
+    const copy = await sealSave(first.save(true));
+    // (the standby can't open what it holds, nor take the table over itself)
+    expect(JSON.stringify(standby.tables)).not.toContain(first.save().desk.tables[1].backup!.token);
+    h.sleep();
+    await stop();
+    await takesOver(standby, copy);
+  }, 60_000);
+
+  it('…though the copy it has is from just before the table’s host linked up', async () => {
+    const { first, h, stop, standBy, takesOver } = await oneTable();
+    const standby = standBy();
+    await settle(1000);
+    const save = first.save(true);
+    save.desk.tables[1].linkedUp = false;
+    const copy = await sealSave(save);
+    h.sleep();
+    await stop();
+    await takesOver(standby, copy);
+  }, 60_000);
+
+  it.each([
+    ['', true],
+    [' (even if its save is from just before it had them)', false],
+  ])(
+    'the director reloads: the standby keeps the tables’ backups it has until it’s sent new ones%s',
+    async (_, saved) => {
+      const { net, backup, first, h, stop, standBy } = await oneTable();
+      const standby = standBy();
+      await settle(1000);
+      const had = standby.tables[1].at;
+      const save = JSON.parse(JSON.stringify(first.save())) as DirectorSave;
+      if (!saved) delete save.desk.tables[1].backup;
+      const seen: (number | undefined)[] = [];
+      standby.onChange = () => seen.push(standby.tables[1]?.at);
+      await stop();
+      const second = director(net, { rounds: 1 }, { restore: save, backup });
+      await settle(8000);
+      expect(seen).not.toContain(undefined);
+      expect(standby.tables[1].at).toBeGreaterThan(had);
+      standby.close();
+      h.sleep();
+      second.desk.close();
+      second.d.close();
+    },
+    60_000,
+  );
+
+  it('a standby has each table’s latest backup: sent as it’s made, again if it’s lost, not twice, and let go when the table’s done', async () => {
+    const { net, first, h, stop, standBy } = await oneTable();
+    const standby = standBy();
+    await settle(1000);
+    const sealed = () => net.log.filter((x) => (x.msg as { t: string }).t === 'evTables').length;
+    const at = () => standby.tables[1]?.at;
+    const latest = () => first.save().desk.tables[1].backup!.v;
+    expect(at()).toBeTypeOf('number');
+    expect(sealed()).toBe(1);
+
+    // a new one comes within a few seconds of the director having it
+    let had = at();
+    let v = latest();
+    const move = async () => {
+      h.host!.step();
+      for (let i = 0; i < 40 && latest() === v; i++) await settle(1000);
+      expect(latest()).toBeGreaterThan(v);
+      v = latest();
+    };
+    await move();
+    await settle(6000);
+    expect(at()).toBeGreaterThan(had);
+    expect(sealed()).toBe(2);
+
+    // one lost on the way is sent again, once it's known to be missing
+    had = at();
+    const transport = (standby as unknown as { transport: Transport }).transport;
+    const receive = transport.onMessage;
+    let lost = 0;
+    transport.onMessage = (m, from) => ((m as unknown as { t: string }).t === 'evTables' && !lost++ ? undefined : receive(m, from));
+    await move();
+    await settle(20_000);
+    expect(lost).toBeGreaterThan(1);
+    expect(at()).toBeGreaterThan(had);
+
+    // back after a reload with what it kept, it's sent nothing it has already
+    const kept = standby.tables;
+    standby.close();
+    const n = sealed();
+    const again = standBy(kept);
+    await settle(3000);
+    expect(again.tables).toEqual(kept);
+    expect(sealed()).toBe(n);
+
+    // the tournament over, there's nothing to take over
+    for (let i = 0; i < 3000 && h.host!.step(); i++);
+    await settle(2000);
+    first.d.advance();
+    await settle(12_000);
+    expect(first.d.event.phase).toBe('done');
+    expect(again.tables).toEqual({});
+    again.close();
+    await stop();
+    h.sleep();
   }, 60_000);
 });

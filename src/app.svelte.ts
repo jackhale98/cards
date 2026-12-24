@@ -443,9 +443,13 @@ class App {
       void this.sync();
     });
     holdIdentity(this.cid);
-    // (a page going away writes the table first: see saveSoon)
-    addEventListener('pagehide', () => this.saveNow());
-    document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && this.saveNow());
+    // (a page going away writes the table, or the tournament it directs, first: see saveSoon)
+    const save = () => {
+      this.saveNow();
+      this.events?.saveIfDue();
+    };
+    addEventListener('pagehide', save);
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && save());
     // a phone waking up says hello straight away instead of waiting for the next retry
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') this.client?.nudge();

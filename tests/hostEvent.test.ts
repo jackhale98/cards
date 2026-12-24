@@ -107,6 +107,23 @@ describe('a tournament table', () => {
     host.close();
   });
 
+  it('reopened (its host’s phone reloaded, say) before it was dealt, it still deals without whoever never comes', () => {
+    const { host } = directorTable();
+    let saved: HostSnapshot | null = null;
+    host.onPersist = (x) => (saved = structuredClone(x));
+    host.seatTable(hearts([member('ann', 'Ann'), null, member('bo', 'Bo'), null], { grace: 5000 }));
+    vi.advanceTimersByTime(1000);
+    host.close();
+    const again = new Host(null, 'TABLE', { cid: 'dir', name: 'Director' }, saved!);
+    again.resume();
+    expect(again.state).toBeNull();
+    vi.advanceTimersByTime(4000);
+    expect(again.state).toBeNull();
+    vi.advanceTimersByTime(2000);
+    expect(again.state!.players.map((p) => !!p.bot)).toEqual([true, true, true, true]);
+    again.close();
+  });
+
   it('deals from the director’s seed and hands the game its private inputs', () => {
     const setup = vi.spyOn(GAMES.hearts, 'setup');
     const deal = () => {

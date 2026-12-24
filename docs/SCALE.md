@@ -191,7 +191,9 @@ of the poker.
   quarter of that with them on phones (each table's latest backup, sealed: 3 KB or so). The browser
   allows about 5 MB, so a few hundred tables would fit.
 - **The standby's copy**, sealed and compressed, is a fraction of the save: at most about 110 KB at
-  64 poker tables, under its 480 KB.
+  64 poker tables, under its 480 KB. With tables on phones it's also sent each table's new backup
+  (every few seconds, only those that changed): at a move a second at every table, about 5 KB a
+  second at 16 tables and 35 KB at 64 (`STANDBY=1 FORMATS=swiss pnpm load`), nothing dropped.
 - **The relay:** 24 to a room (the event spreads its players over rooms of 20, keeping 10 in its own
   room for newcomers), 2000 new connections a minute from one address.
 - **The venue:** every phone talks through the relay, so the Wi-Fi has to carry it all: at 64

@@ -1,8 +1,10 @@
 import { newBackupKey, open, seal } from '../backup';
 import type { Director, DirectorSnapshot } from '../director';
+import type { SealedTable } from '../eventProtocol';
 import type { Transport } from '../transport';
 import type { Desk, DeskSaved } from './desk';
 import type { Member, Registry } from './registry';
+import type { TableBackup } from './remote';
 
 /**
  * A standby director: a second device (a laptop, say) that holds the latest copy of the
@@ -10,6 +12,10 @@ import type { Member, Registry } from './registry';
  * the key is left with the relay (in each of the director's rooms). If the director's device
  * stops, the standby takes over: the relay hands it the key and the rooms, and the tournament
  * carries on there. The tables played on phones never stopped; they link up to the new director.
+ *
+ * A table's host may have gone too (the same Wi-Fi, say): the standby holds each table's latest
+ * backup as well, and takes the table over from it as the director would have. Those come one at
+ * a time, as each table has a new one (evTables): in every copy, they'd be most of it.
  */
 
 /** What the director keeps on its device (to carry on after a reload), and what a standby's copy holds. */
@@ -62,7 +68,7 @@ export function roomEscrow(open: (code: string) => Transport): Escrow {
   };
 }
 
-/** The director sends its standby a fresh copy at most this often. */
+/** The director sends its standby a fresh copy at most this often, and the tables' new backups. */
 export const BACKUP_EVERY_MS = 5000;
 /** …and says it's still here this often, while a standby is linked. */
 export const ALIVE_EVERY_MS = 10_000;
@@ -97,13 +103,30 @@ export function directorSave(o: {
 /** The standby's copy of a save. */
 export const sealSave = (save: DirectorSave) => seal(save, save.backup.key);
 
+/** A table's backup, as a standby is sent it (sealed again, with the copy's key: it can't take the table over while the director's here). */
+export interface TableCopy {
+  table: number;
+  round: number;
+  room: string;
+  backup: TableBackup;
+}
+export const sealTable = (t: TableCopy, key: string) => seal(t, key);
+
 /**
  * The director has gone: take over its rooms (the event's own first, whose key opens the copy,
  * then the rest) and carry on from the copy, as their host now (`hostKey`). Its tables are as they
  * were when the copy was made; those on phones carry on and link up again (sending any result
- * since). A fresh key for the next standby's copies; the same link for it.
+ * since), or are taken over from their backups (`tables`), their hosts gone too. A fresh key for
+ * the next standby's copies; the same link for it.
  */
-export async function takeOver(o: { code: string; blob: string; token: string; escrow: Escrow; hostKey: string }): Promise<DirectorSave | { error: string }> {
+export async function takeOver(o: {
+  code: string;
+  blob: string;
+  tables?: Record<number, SealedTable>;
+  token: string;
+  escrow: Escrow;
+  hostKey: string;
+}): Promise<DirectorSave | { error: string }> {
   // (the answer can be lost on a bad connection: asked again under the same key, the relay gives it again)
   let front = await o.escrow.takeover(o.code, o.hostKey, o.token);
   for (let i = 0; i < 3 && front.error === 'offline'; i++) front = await o.escrow.takeover(o.code, o.hostKey, o.token);
@@ -113,6 +136,13 @@ export async function takeOver(o: { code: string; blob: string; token: string; e
     save = await open<DirectorSave>(o.blob, front.key);
   } catch {
     return { error: 'bad-copy' };
+  }
+  for (const { blob } of Object.values(o.tables ?? {})) {
+    const x = await open<TableCopy>(blob, front.key).catch(() => null);
+    const t = x && save.desk.tables[x.table];
+    // (not one from before the table's last move, the copy being newer. And a copy made just before
+    // its host linked up says it hasn't: it has, having sent this)
+    if (x && t && t.round === x.round && t.room === x.room) save.desk.tables[x.table] = { ...t, linkedUp: true, backup: x.backup };
   }
   // (and the rooms of tables the director hosted, which people play in)
   // (each room hears from the director on a beat of its own, so the relay can still think it's there

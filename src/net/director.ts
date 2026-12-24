@@ -167,6 +167,8 @@ export class Director {
     const link = this.o.makeTable(r.n, t, { restore, room });
     this.listen(link, r, t);
     this.links.set(table, link);
+    // (its host's phone went before it had even heard who sits there)
+    if (restore.event?.pending) link.seat(this.tableFor(r, t));
     was.close();
     // (the backup may be from before the blinds last went up there: told again at its next hand)
     this.levels.delete(table);

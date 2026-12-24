@@ -6,7 +6,7 @@ import { Director, ROUND_PAUSE_MS } from '../src/net/director';
 import { Desk } from '../src/net/director/desk';
 import { Registry } from '../src/net/director/registry';
 import { RemoteTable } from '../src/net/director/remote';
-import { directorSave, sealSave, type Escrow } from '../src/net/director/standby';
+import { BACKUP_EVERY_MS, directorSave, sealSave, type Escrow } from '../src/net/director/standby';
 import { LocalTable } from '../src/net/director/tables';
 import { newSecret, seatKeyFor } from '../src/net/eventCrypto';
 import { MAX_COPY } from '../src/net/eventProtocol';
@@ -33,6 +33,7 @@ import { GAMES } from './games';
  *
  *   pnpm load                              (every format at 4, 8, 16, 32 and 64 tables)
  *   FORMATS=mtt TABLES=8,16 MINUTES=5 pnpm load
+ *   STANDBY=1 pnpm load                    (with a standby director linked: what it's sent, too)
  *
  * Results go to load/load.json and a table on the console; docs/SCALE.md reads them. With PROFILE=1,
  * each run's CPU profile too (load/<format>-<tables>.cpuprofile: open it in Chrome's DevTools).
@@ -386,7 +387,7 @@ async function run(format: string, tables: number): Promise<Result> {
   game.bot = bot && ((view, seat) => meter.run('bots', () => bot(view, seat)));
   const escrow: Escrow = { deposit: () => {}, takeover: async () => ({ error: 'no-backup' }) };
   let saved = 0;
-  const { d, desk, registry, save } = meter.run('director', () => {
+  const { d, desk, registry, save, token } = meter.run('director', () => {
     const registry = new Registry();
     const backup = { key: newBackupKey(), token: newBackupKey() };
     const event = createEvent({ name: 'Load', ...f.config } as EventConfig, 11);
@@ -415,7 +416,19 @@ async function run(format: string, tables: number): Promise<Result> {
       saveTimer ??= setTimeout(() => {
         saveTimer = null;
         saved = Math.max(saved, JSON.stringify(save()).length);
+        if (process.env.STANDBY) copySoon();
       }, 800);
+    };
+    // (…and the standby's copy)
+    let copyTimer: ReturnType<typeof setTimeout> | null = null;
+    const copySoon = () => {
+      copyTimer ??= setTimeout(
+        () => {
+          copyTimer = null;
+          void sealSave(save(true)).then((blob) => ref.desk!.sendBackup(blob));
+        },
+        Math.max(0, (ref.desk!.copiedAt ?? 0) + BACKUP_EVERY_MS - Date.now()),
+      );
     };
     const refresh = () => [d.view, ref.desk!.tiles(), registry.people()];
     const desk = (ref.desk = new Desk({
@@ -427,6 +440,7 @@ async function run(format: string, tables: number): Promise<Result> {
         refresh();
         saveSoon();
       },
+      ...(process.env.STANDBY ? { backup: { ...backup, escrow } } : {}),
     }));
     d.onChange = () => {
       desk.changed();
@@ -434,10 +448,12 @@ async function run(format: string, tables: number): Promise<Result> {
       saveSoon();
     };
     d.resume();
-    return { d, desk, registry, save };
+    return { d, desk, registry, save, token: backup.token };
   });
   // a screen showing the event (a TV), as at any club
   meter.run('tv', () => new EventLink(net.open, { code: CODE, cid: 'tv', name: 'TV', secret: newSecret() }, true));
+  if (process.env.STANDBY)
+    meter.run('standby', () => new EventLink(net.open, { code: CODE, cid: 'standby', name: 'Standby', secret: newSecret() }, { standby: token }));
   // everyone arrives over five minutes, and signs up
   const phones: Phone[] = [];
   const arrived = new Map<Phone, number>();
@@ -586,7 +602,10 @@ it.skipIf(!process.env.LOAD)(
               `  director: ${pct(r.director.busy)} busy, busiest second ${ms(r.director.peakSecond)}, longest task ${ms(r.director.longest)} (${r.director.longestWhat}), ${r.director.perMove.toFixed(2)} ms a move; busiest phone ${pct(r.phone.busy)} (longest ${ms(r.phone.longest)})\n` +
               `  save ${kb(r.save.bytes)}, sealed ${kb(r.save.sealed)}${r.save.fits ? '' : ' (too big for the standby)'}\n` +
               `  ${Math.round(r.traffic.perSecond)} msgs/s, ${kb(r.traffic.bytesPerSecond)}/s; busiest connection ${r.traffic.sockN} msgs/s (${r.traffic.sockNAt}: ${JSON.stringify(r.traffic.sockNWhat)}), ` +
-              `${kb(r.traffic.sockBytes)}/s; busiest room ${kb(r.traffic.roomBytes)}/s; ${r.traffic.dropped} dropped; ${r.traffic.peers} peers, ${r.traffic.refused} refused (longest wait ${secs(r.traffic.longestWait)}); ${r.traffic.connectsPerMinute} connections in a minute (the relay allows ${RELAY.connects})`,
+              `${kb(r.traffic.sockBytes)}/s; busiest room ${kb(r.traffic.roomBytes)}/s; ${r.traffic.dropped} dropped; ${r.traffic.peers} peers, ${r.traffic.refused} refused (longest wait ${secs(r.traffic.longestWait)}); ${r.traffic.connectsPerMinute} connections in a minute (the relay allows ${RELAY.connects})` +
+              (process.env.STANDBY
+                ? `\n  to the standby: ${['evBackup', 'evTables', 'evAlive'].map((k) => `${k} ${kb((r.traffic.directorSent[k]?.bytes ?? 0) / (r.minutes * 60))}/s in ${r.traffic.directorSent[k]?.n ?? 0}`).join(', ')}`
+                : ''),
           );
         }
     } finally {

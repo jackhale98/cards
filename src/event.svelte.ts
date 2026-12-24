@@ -9,7 +9,7 @@ import type { Registry } from './net/director/registry';
 import { BACKUP_EVERY_MS, DIRECTOR_QUIET_MS, directorSave, roomEscrow, sealSave, takeOver, type DirectorSave } from './net/director/standby';
 import { newBackupKey } from './net/backup';
 import { newSecret, seatKeyFor, type SignedMove } from './net/eventCrypto';
-import type { BoardShow, EventPerson, TableTile } from './net/eventProtocol';
+import type { BoardShow, EventPerson, SealedTable, TableTile } from './net/eventProtocol';
 import { EventLink, isOurMove, type EventIdentity } from './net/eventLink';
 import type { Host } from './net/host';
 import { Uplink } from './net/host/uplink';
@@ -86,6 +86,12 @@ interface StandbyCopy {
   token: string;
   blob: string;
   at: number;
+}
+/** …and its tables' latest backups (kept apart: with no room for them, the copy still is). */
+const standbyTablesKey = (code: string) => `cards.standby.${code}.tables`;
+interface StandbyTables {
+  token: string;
+  tables: Record<number, SealedTable>;
 }
 /** Why a takeover didn't happen, as the standby is told. */
 const TAKEOVER_WHY: Record<string, string> = {
@@ -653,6 +659,10 @@ export class Events {
   private saveSoon() {
     this.saveTimer ??= setTimeout(() => this.saveNow(), 800);
   }
+  /** The page is going away: what's changed is written now, not in a moment. */
+  saveIfDue() {
+    if (this.saveTimer) this.saveNow();
+  }
   saveNow() {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
@@ -699,8 +709,15 @@ export class Events {
     this.standbyLink = { link, token, hostKey: crypto.randomUUID() };
     const kept = read<StandbyCopy | null>(standbyKey(code), null);
     let copy = kept?.token === token ? kept : null;
+    const keptTables = read<StandbyTables | null>(standbyTablesKey(code), null);
+    if (keptTables?.token === token) link.tables = keptTables.tables;
+    let tables = link.tables;
     const show = () => {
       if (this.standbyLink?.link !== link) return;
+      if (link.tables !== tables) {
+        tables = link.tables;
+        write(standbyTablesKey(code), Object.keys(tables).length ? ({ token, tables } satisfies StandbyTables) : null);
+      }
       if (link.backup && link.backup.at !== copy?.at) {
         copy = { token, ...link.backup };
         write(standbyKey(code), copy);
@@ -749,13 +766,21 @@ export class Events {
     if (!s || !sb || s.taking || !copy || copy.token !== sb.token) return;
     this.standby = { ...s, taking: true, error: null };
     const open = await eventRooms(this.app.net);
-    const got = await takeOver({ code: s.code, blob: copy.blob, token: copy.token, escrow: roomEscrow((c) => open(c)), hostKey: sb.hostKey });
+    const got = await takeOver({
+      code: s.code,
+      blob: copy.blob,
+      tables: sb.link.tables,
+      token: copy.token,
+      escrow: roomEscrow((c) => open(c)),
+      hostKey: sb.hostKey,
+    });
     if ('error' in got) {
       if (this.standby) this.standby = { ...this.standby, taking: false, error: TAKEOVER_WHY[got.error] ?? 'Couldn’t take over the tournament' };
       return;
     }
     write(directorKey(s.code), got);
     write(standbyKey(s.code), null);
+    write(standbyTablesKey(s.code), null);
     this.closeStandby();
     this.app.go(`/direct/${s.code}`);
     this.app.say('You’re directing the tournament now');

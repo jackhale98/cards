@@ -85,7 +85,9 @@ export type EventInMsg =
   /** From a table's host: it's still here (when it has had nothing else to say for a while). */
   | { t: 'evAlive' }
   /** A board patch didn't fit the board this device has: the whole board again. */
-  | { t: 'evResync' };
+  | { t: 'evResync' }
+  /** From a standby: what it should have (see evAlive) and hasn't, a message having been lost: the copy, these tables' backups. */
+  | { t: 'evMissing'; copy: boolean; tables: number[] };
 
 /** What the screens show (see evBoard). */
 export interface BoardBody {
@@ -133,7 +135,15 @@ export type EventOutMsg =
   | { t: 'evAck'; id: number }
   /** To a standby: the latest copy of the tournament, sealed (see director/standby.ts), and when it was made. */
   | { t: 'evBackup'; blob: string; at: number }
-  /** To a standby: the director is still here. */
-  | { t: 'evAlive' };
+  /** To a standby: the latest backup of each table on a phone that has a new one, sealed as the copy is (see director/standby.ts TableCopy). */
+  | { t: 'evTables'; tables: ({ table: number } & SealedTable)[] }
+  /** To a standby: the director is still here; and when the copy and each table's backup it should have by now were made (0: one's coming). */
+  | { t: 'evAlive'; copy?: number; tables?: [table: number, at: number][] };
+
+/** A table's backup as a standby keeps it: sealed, and when that was. */
+export interface SealedTable {
+  at: number;
+  blob: string;
+}
 
 export type EventMsg = EventInMsg | EventOutMsg;

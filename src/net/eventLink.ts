@@ -1,6 +1,16 @@
 import type { EventPersonal, EventPublic } from '../engine/events';
 import { checkMove, prove, type SignedMove } from './eventCrypto';
-import { BOARD_SHOWS, EVENT_PROTOCOL, MAX_COPY, type BoardBody, type BoardShow, type EventOutMsg, type EventPerson, type TableTile } from './eventProtocol';
+import {
+  BOARD_SHOWS,
+  EVENT_PROTOCOL,
+  MAX_COPY,
+  type BoardBody,
+  type BoardShow,
+  type EventOutMsg,
+  type EventPerson,
+  type SealedTable,
+  type TableTile,
+} from './eventProtocol';
 import { apply } from './patch';
 import { cleanMove } from './director/clean';
 import { isValidCode, type Avatar, type Msg, type View } from './protocol';
@@ -44,6 +54,8 @@ export class EventLink {
   refused: { why: string; reload?: boolean } | null = null;
   /** A standby: the director's latest copy of the tournament (sealed). */
   backup: { blob: string; at: number } | null = null;
+  /** …and each table's latest backup, for a table whose host goes when the director does (sealed too; a new object when any changes). */
+  tables: Record<number, SealedTable> = {};
   /** When the director was last heard from. */
   heard = Date.now();
   onChange: () => void = () => {};
@@ -164,7 +176,16 @@ export class EventLink {
         if (typeof this.screen !== 'object' || typeof msg.blob !== 'string' || msg.blob.length > MAX_COPY || !Number.isFinite(msg.at)) return;
         this.backup = { blob: msg.blob, at: msg.at };
         return this.onChange();
+      case 'evTables': {
+        if (typeof this.screen !== 'object' || !Array.isArray(msg.tables)) return;
+        const got = msg.tables.filter(
+          (x) => x && Number.isInteger(x.table) && Number.isFinite(x.at) && typeof x.blob === 'string' && x.blob.length <= MAX_COPY,
+        );
+        this.tables = { ...this.tables, ...Object.fromEntries(got.map((x) => [x.table, { at: x.at, blob: x.blob }])) };
+        return this.onChange();
+      }
       case 'evAlive':
+        if (typeof this.screen === 'object' && Array.isArray(msg.tables)) this.check(msg.copy, msg.tables);
         return;
       case 'evWelcome':
         this.welcomed = true;
@@ -205,6 +226,21 @@ export class EventLink {
         this.transport.leave();
         return this.join(msg.code);
     }
+  }
+
+  /** A standby, told what it should have by now: what it hasn't (lost on the way) is asked for, and tables no longer played are let go. */
+  private check(copy: unknown, due: unknown[]) {
+    const want = new Map(due.filter((x): x is [number, number] => Array.isArray(x) && Number.isInteger(x[0]) && Number.isFinite(x[1])));
+    const kept = Object.entries(this.tables).filter(([table]) => want.has(Number(table)));
+    if (kept.length < Object.keys(this.tables).length) {
+      this.tables = Object.fromEntries(kept);
+      this.onChange();
+    }
+    const missing = {
+      copy: typeof copy === 'number' && copy !== this.backup?.at,
+      tables: [...want].filter(([n, at]) => at && this.tables[n]?.at !== at).map(([n]) => n),
+    };
+    if (this.director && (missing.copy || missing.tables.length)) this.transport.send({ t: 'evMissing', ...missing }, this.director);
   }
 
   private showBoard(b: BoardBody) {

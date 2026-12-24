@@ -23,7 +23,8 @@ pnpm test:e2e            # Playwright against a dev server on :4173 (PW_CHROMIUM
 pnpm -C relay check      # the relay's type check
 pnpm records             # bots play bridge and Hold'em into records/; then python tools/check_records.py records
 pnpm load                # how big a tournament one director runs: phones and tables simulated against the relay's
-                         # limits (tests/load.bench.test.ts; FORMATS=mtt TABLES=16 for one; PROFILE=1 for a CPU profile)
+                         # limits (tests/load.bench.test.ts; FORMATS=mtt TABLES=16 for one; STANDBY=1 with a standby
+                         # director linked; PROFILE=1 for a CPU profile)
 pnpm verify              # check + lint + format:check + test + build + relay check: run before you commit
 pnpm verify:all          # verify + e2e
 pnpm pictures            # a dozen games dealt from a fixed seed, held still (`?seed=7&still`, development only),
@@ -138,7 +139,9 @@ docs/SCALE.md          how big a tournament runs well, measured (pnpm load), and
   vouched director: `evHere`); after that it proves it holds it. A phone follows a move to another
   table only if it's signed with its own secret, and a table's host is given only its own table's seat
   keys. A standby director holds the tournament sealed, as players hold a table's backups: the key
-  is with the relay until the director has gone; likewise the director holds each player-hosted
+  is with the relay until the director has gone (and, apart from that copy, each player-hosted table's
+  backup as it changes: `evTables`, for a table whose host goes when the director does; `evAlive` says
+  what it should have, and it asks for what was lost); likewise the director holds each player-hosted
   table's backup, sealed, until that table's host has gone quiet (and keeps it in its save: a
   director back from a reload can still take the table over). Every network path is in
   `tests/eventNet.test.ts`, `tests/eventTakeover.test.ts`, `tests/eventRobust.test.ts` and
