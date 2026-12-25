@@ -46,8 +46,15 @@ test('through the relay: each phone’s table is seated and dealt, its host link
  * the table is knocked out, and hands it to the other player's phone on its way to the event.
  */
 test('through the relay: a poker host is knocked out, and the other player’s phone hosts the table from there', async ({ context }) => {
-  type Hooks = { __round?: () => number | null; __advance: (n: number) => number; __eventClock: (minutes: number) => void; __snapshot: () => string };
-  const at = `${URL}&seed=7&still`;
+  type Hooks = {
+    __round?: () => number | null;
+    __advance: (n: number) => number;
+    __eventClock: (minutes: number) => void;
+    __eventStep: (n: number) => number;
+    __snapshot: () => string;
+  };
+  // (dealt from this seed, with the blinds below, the host is the first person out)
+  const at = `${URL}&seed=3&still`;
   /** A few moves at the table this phone hosts, stopping if they knock it out (the next hand waits a few seconds: it's gone by then). */
   const play = (p: Page) =>
     p.evaluate(() => {
@@ -58,6 +65,12 @@ test('through the relay: a poker host is knocked out, and the other player’s p
         return state?.phase === 'handOver' && state.players[me]?.chips === 0;
       };
       for (let i = 0; i < 6 && w.__round?.() && !out(); i++) w.__advance(1);
+    });
+  /** The game at the table this phone hosts. */
+  const game = (p: Page) =>
+    p.evaluate(() => {
+      const { state } = JSON.parse((window as unknown as Hooks).__snapshot()).snap;
+      return { phase: state.phase as string, blind: state.data.bb as number };
     });
   const hosts = (p: Page) => p.evaluate(() => !!(window as unknown as Hooks).__round?.());
   const director = await context.newPage();
@@ -87,27 +100,42 @@ test('through the relay: a poker host is knocked out, and the other player’s p
   const host = (await hosts(phones[0])) ? phones[0] : phones[1];
   const other = phones.find((p) => p !== host)!;
 
-  // the table played on, the blinds going up as it goes, until its host is out: their phone goes back to the event…
+  // the blinds go right up, once, for every hand from the second: put up as it's played, how fast this
+  // machine is would decide who goes out first (and with the other person out, there's nobody to hand it to)
+  const { blind } = await game(host);
+  await director.evaluate(() => (window as unknown as Hooks).__eventClock(110));
   await expect
     .poll(
       async () => {
-        await director.evaluate(() => (window as unknown as Hooks).__eventClock(10));
+        await host.evaluate(() => (window as unknown as Hooks).__advance(1));
+        return (await game(host)).phase;
+      },
+      { timeout: 30_000, intervals: [50] },
+    )
+    .toBe('handOver');
+  await expect.poll(async () => (await game(host)).blind, { timeout: 15_000 }).toBeGreaterThan(blind);
+
+  // the table played on until its host is out: their phone goes back to the event…
+  await expect
+    .poll(
+      async () => {
         await play(host);
         return host.url();
       },
-      { timeout: 90_000, intervals: [400] },
+      { timeout: 60_000, intervals: [400] },
     )
     .toContain(`#/event/${code}`);
   // …and the other's hosts the table, well before anyone would have noticed it had gone quiet (45 seconds)
   await expect.poll(() => hosts(other), { timeout: 15_000 }).toBe(true);
   await expect(director.getByText(/phone is off/)).toHaveCount(0);
   await expect(host.getByText('Find my table')).toHaveCount(0);
-  // it plays on there, to the end of the tournament
+  // it plays on, to the end of the tournament
   await expect
     .poll(
       async () => {
-        await director.evaluate(() => (window as unknown as Hooks).__eventClock(10));
         await play(other);
+        // (only bots left: the director's device has the table)
+        await director.evaluate(() => (window as unknown as Hooks).__eventStep(20));
         return director.getByText('Final standings').isVisible();
       },
       { timeout: 90_000, intervals: [400] },
