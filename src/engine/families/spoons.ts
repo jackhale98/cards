@@ -285,6 +285,8 @@ export function spoonsFamily(config: GameConfig): GameModule<SpoonsData> {
       );
     },
 
+    finished: (s, seat) => s.data.out[seat],
+
     standings(s) {
       return placesFromScores(s.data.letters, true);
     },

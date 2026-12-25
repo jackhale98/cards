@@ -410,6 +410,8 @@ export function slapFamily(config: GameConfig): GameModule<SlapData> {
       return span([550, 1000]);
     },
 
+    finished: (s, seat) => s.data.out[seat],
+
     standings(s) {
       return placesFromScores(s.players.map((_, i) => (s.data.out[i] ? -1 : count(s, i))));
     },

@@ -47,6 +47,8 @@ export function baccaratFamily(config: GameConfig): GameModule<BaccaratData> {
   const maxBet = (s: S) => Math.max(minBet(s), R.maxBet);
   const cards = (s: S, side: 'player' | 'banker') => ids(zone(s, side));
   const inRound = (s: S, seat: number) => (s.data.bets[seat]?.amount ?? 0) > 0;
+  /** Too few chips left to bet. */
+  const cleanedOut = (s: S, seat: number) => s.players[seat].chips < minBet(s) && (s.phase === 'roundOver' || !inRound(s, seat));
 
   function relabel(s: S) {
     for (const side of ['player', 'banker'] as const) {
@@ -229,6 +231,8 @@ export function baccaratFamily(config: GameConfig): GameModule<BaccaratData> {
       const type = r < 0.6 ? 'betBanker' : r < 0.95 ? 'betPlayer' : 'betTie';
       return { type, amount: units * minBet(s) };
     },
+
+    finished: cleanedOut,
 
     standings(s) {
       return placesFromScores(s.players.map((p) => p.chips));

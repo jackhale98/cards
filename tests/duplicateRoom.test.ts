@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TrickData } from '../src/engine/families/trick';
 import type { GameState } from '../src/engine/types';
 import { Client } from '../src/net/client';
-import { Host, type HostSnapshot } from '../src/net/host';
+import { Host, TAKE_SEAT, type HostSnapshot } from '../src/net/host';
 import type { HostMsg } from '../src/net/protocol';
 import { parsHere } from '../src/net/pars';
 import { Bus, MemTransport } from './netHarness';
@@ -260,6 +260,37 @@ describe('duplicate in a room', () => {
     playOut(host);
     host.endGame();
     expect(moves.di.at(-1)).toMatchObject({ t: 'move', code: 'ROOMS', back: true });
+    host.close();
+  });
+
+  it('a bot’s seat here is for someone who comes now, not for a player who has these boards at the other table', async () => {
+    const net = network();
+    const host = new Host(net.open('ROOMS', 'host-peer'), 'ROOMS', { cid: 'h', name: 'Hana', key: 'hk' }, undefined, {
+      still: true,
+      seed: 4,
+      twin: { open: (code) => net.open(code, `twin-host-${code}`) },
+    });
+    const join = (id: string) => {
+      const c = new Client(net.open('ROOMS'), id, id.toUpperCase(), undefined, false, `key-${id}`);
+      vi.advanceTimersByTime(1000);
+      return c;
+    };
+    duplicate(host);
+    for (const id of ['ann', 'bo', 'di']) join(id);
+    host.setPlaying('di', false);
+    host.addBot();
+    host.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const bot = host.state!.players.findIndex((p) => p.bot);
+    expect(host.state!.players.filter((p) => p.bot)).toHaveLength(1);
+    expect(host.otherTable!.lobby.seats.some((s) => s.id === 'di')).toBe(true);
+    expect(host.act('di', { type: TAKE_SEAT, seat: bot })).toBe('That seat isn’t free any more');
+    const eve = join('eve');
+    expect(eve.view!.actions).toMatchObject([{ type: TAKE_SEAT, target: { seats: [bot] } }]);
+    eve.act({ type: TAKE_SEAT, seat: bot });
+    expect(eve.view!.you).toBe(bot);
+    // (Di keeps the seat at the other table)
+    expect(host.otherTable!.lobby.seats.some((s) => s.id === 'di')).toBe(true);
     host.close();
   });
 });

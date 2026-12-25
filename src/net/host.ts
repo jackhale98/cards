@@ -5,6 +5,7 @@ import { steadily } from '../engine/bots/search';
 import { RuleError, type Action, type Board, type GameModule, type GameState, type OtherResult, type TableChange } from '../engine/types';
 import { cleanOthers } from './director/clean';
 import { checkAction } from '../engine/validate';
+import { log } from '../engine/state';
 import { getGame, GAMES, loadRules, rulesFor, startProblem } from '../games';
 import { type Brain } from './brain';
 import { fallbackMoves } from '../engine/fallback';
@@ -25,7 +26,7 @@ import {
   REACTIONS,
 } from './protocol';
 
-import { Hands, noteScores, tally } from './host/history';
+import { Hands, noteScores, renameScores, tally } from './host/history';
 import { Bots } from './host/bots';
 import { Backups } from './host/backups';
 import { Conns } from './host/conns';
@@ -45,6 +46,7 @@ export {
   TAKE_BACK_MS,
   SCREEN_SOUND,
   STAND_IN,
+  TAKE_SEAT,
   BACKUP_EVERY_MS,
   BACKUP_SOON_MS,
   BACKUP_HOLDERS,
@@ -66,6 +68,7 @@ import {
   SCREEN_SOUND,
   SENT_OFF_MS,
   STAND_IN,
+  TAKE_SEAT,
   TABLE_MAX,
   TAKE_BACK_MS,
   UNDO,
@@ -558,6 +561,7 @@ export class Host {
     if (a.cards !== undefined && (!Array.isArray(a.cards) || a.cards.length > 60 || !a.cards.every((c) => typeof c === 'string')))
       return 'That move isn’t available right now';
     if (a.type === STAND_IN) return this.standIn(cid, a.seat);
+    if (a.type === TAKE_SEAT) return this.takeSeat(cid, a.seat);
     if (a.type === SCREEN_SOUND) {
       if (!this.lobby.seats.some((s) => s.id === cid)) return 'You are not at the table';
       this.lobby.screenSound = a.amount !== 0;
@@ -637,6 +641,43 @@ export class Host {
     const at = this.gameSeat(seat.id);
     if (this.state && at >= 0 && this.state.players[at].bot) this.setBot(at, false);
     else this.broadcast();
+  }
+
+  /**
+   * The bots' seats someone watching may take over: they're at the table but not in the game (here
+   * since after the deal, or sitting out). Not a seat a bot is only minding (its player may be
+   * back), nor one whose game is over; and not at a tournament's table, whose director seats it,
+   * nor for someone playing the same boards at the other table (duplicate in a room).
+   */
+  private openSeats(cid: string | null): number[] {
+    const s = this.state;
+    const m = this.module;
+    const me = this.lobby.seats.find((x) => x.id === cid);
+    if (!s || !m || !me || me.bot || me.screen || this.event || s.phase === 'gameOver' || this.gameSeat(cid) >= 0) return [];
+    if (this.twin?.seats.some((x) => 'id' in x && x.id === cid)) return [];
+    const bots = new Set(this.lobby.seats.filter((x) => x.bot).map((x) => x.id));
+    return (this.lobby.playing ?? []).flatMap((id, seat) => (bots.has(id) && s.players[seat]?.bot && !m.finished?.(s, seat) ? [seat] : []));
+  }
+
+  /** Someone watching takes over a bot's seat: its cards and its score are theirs, from now to the game's end. */
+  private takeSeat(cid: string, seat: unknown): string | null {
+    if (typeof seat !== 'number' || !this.openSeats(cid).includes(seat)) return 'That seat isn’t free any more';
+    const { lobby } = this;
+    const me = lobby.seats.find((x) => x.id === cid)!;
+    const bot = lobby.seats.find((x) => x.id === lobby.playing![seat])!;
+    const was = this.state!;
+    // (they have the bot's place at the table too, and it goes: a table of four is still one)
+    lobby.seats = lobby.seats.filter((x) => x !== me).map((x) => (x === bot ? me : x));
+    lobby.playing = lobby.playing!.map((id, i) => (i === seat ? cid : id));
+    delete me.out;
+    const next = structuredClone(was);
+    next.players[seat].bot = false;
+    next.players[seat].name = me.name;
+    log(next, `${me.name} takes over for ${bot.name === me.name ? 'a bot' : bot.name}`, seat);
+    renameScores(lobby, this.module!, was, next);
+    this.state = next;
+    this.commit();
+    return null;
   }
 
   /** A seat's player becomes (or stops being) a bot, as a step of its own (it shows in the replay). */
@@ -1568,6 +1609,14 @@ export class Host {
       // (the hand on the table has just finished: offer to replay it)
       ...(s && this.hands.justEnded(s) ? { handDone: true as const } : {}),
     };
+    const open = this.openSeats(cid);
+    if (open.length)
+      view.actions.push({
+        type: TAKE_SEAT,
+        style: 'primary',
+        label: `Take over for ${open.length > 1 ? 'a bot' : s!.players[open[0]].name}`,
+        target: { seats: open, label: 'Take over for' },
+      });
     if (s && m?.config.undo && this.history.length && seat >= 0) view.actions.push({ type: UNDO, label: 'Undo', menu: true });
     else if (s && seat >= 0 && this.takeBackFor(seat)) view.actions.push({ type: UNDO, label: 'Take back', style: 'quiet' });
     return view;

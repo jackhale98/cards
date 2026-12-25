@@ -134,7 +134,9 @@ docs/SCALE.md          how big a tournament runs well, measured (pnpm load), and
 - **Seats are held by a key.** Client ids are public (they're in every view); a seat goes back to
   a connection only with that seat's key, which a client sends only to the host. Clients accept
   host messages only from the host (`Client.isHost`: our relay vouches for it; elsewhere the first
-  host found). Treat every message as hostile input: check types and sizes before use.
+  host found). Treat every message as hostile input: check types and sizes before use. Someone
+  watching may take over a bot's seat mid-game (`Host.takeSeat`, offered as an action in their view):
+  it's then theirs by their key, like any other; never a seat a bot is only minding (`standIn`).
 - **A tournament trusts its signatures.** Each phone's secret goes to the director once (only to the
   vouched director: `evHere`); after that it proves it holds it. A phone follows a move to another
   table only if it's signed with its own secret, and a table's host is given only its own table's seat

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '../src/net/client';
-import { Host, type HostSnapshot } from '../src/net/host';
+import { Host, TAKE_SEAT, type HostSnapshot } from '../src/net/host';
 import type { EventTable, TableNews } from '../src/net/host/event';
 import { Bus, MemTransport } from './netHarness';
 import { GAMES } from './games';
@@ -68,6 +68,22 @@ describe('a tournament table', () => {
     join('zed', 'whatever');
     expect(seatOf(host, 'zed')).toBeUndefined();
     expect(host.lobby.seats).toHaveLength(5);
+    host.close();
+  });
+
+  it('the bots’ seats aren’t for the taking: the director says who plays', () => {
+    const { host, join } = directorTable();
+    host.seatTable(hearts([member('ann', 'Ann'), null, member('bo', 'Bo'), null]));
+    join('ann', 'key-ann');
+    join('bo', 'key-bo');
+    const zed = join('zed', 'whatever');
+    expect(host.state!.players[1].bot).toBe(true);
+    expect(zed.c.view!.actions).toEqual([]);
+    expect(host.viewFor('dir').actions).toEqual([]);
+    // (nor for someone with a place here but not in the game)
+    host.lobby.seats.push({ id: 'cy', name: 'Cy', connected: true, out: true });
+    expect(host.viewFor('cy').actions).toEqual([]);
+    for (const cid of ['zed', 'dir', 'ann', 'cy']) expect(host.act(cid, { type: TAKE_SEAT, seat: 1 })).toBe('That seat isn’t free any more');
     host.close();
   });
 

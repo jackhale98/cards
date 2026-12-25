@@ -13,8 +13,8 @@
     pot?: number;
     onact: (spec: ActionSpec, amount?: number, seat?: number) => void;
     onclear?: () => void;
-    /** Name/avatar/relation of a seat, for choosing a player. */
-    seatInfo?: (seat: number) => { name: string; avatar?: Avatar; relation: Relation | null };
+    /** Name/avatar/relation of a seat, for choosing a player (`note`: how they're doing, for someone watching, whom nobody sits beside). */
+    seatInfo?: (seat: number) => { name: string; avatar?: Avatar; relation: Relation | null; note?: string };
   }
   let { actions, selected, pot = 0, onact, onclear, seatInfo }: Props = $props();
   let targetFor = $state<ActionSpec | null>(null);
@@ -53,7 +53,9 @@
   function press(a: ActionSpec) {
     menuOpen = false;
     if (a.target) {
-      targetFor = a;
+      // (just one to choose, and no cards to give them: the button has said who)
+      if (a.target.seats.length === 1 && !a.select) onact(a, undefined, a.target.seats[0]);
+      else targetFor = a;
       return;
     }
     if (a.choose) {
@@ -144,7 +146,9 @@
   {@const spec = targetFor}
   <button class="scrim" onclick={() => (targetFor = null)} aria-label="Cancel"></button>
   <div class="sheet panel" role="dialog" aria-modal="true" aria-label={spec.target!.label ?? spec.label} use:dialog={() => (targetFor = null)}>
-    <div class="eyebrow">{spec.target!.label ?? spec.label} · {selected.length} card{selected.length === 1 ? '' : 's'}</div>
+    <div class="eyebrow">
+      {spec.target!.label ?? spec.label}{spec.select ? ` · ${selected.length} card${selected.length === 1 ? '' : 's'}` : ''}
+    </div>
     <div class="targets">
       {#each spec.target!.seats as seat (seat)}
         {@const info = seatInfo(seat)}
@@ -156,8 +160,10 @@
           }}
         >
           <AvatarBadge avatar={info.avatar} name={info.name} {seat} size={34} />
-          <span class="tname">{info.name}</span>
-          {#if info.relation}<small>{RELATION[info.relation]}</small>{/if}
+          <span class="who" class:noted={!info.relation && !!info.note}>
+            <span class="tname">{info.name}</span>
+            {#if info.relation}<small>{RELATION[info.relation]}</small>{:else if info.note}<small><SuitText text={info.note} /></small>{/if}
+          </span>
         </button>
       {/each}
     </div>
@@ -253,6 +259,7 @@
     /* the column is narrow on a phone: a long label ("Bid blind nil · 200") wraps rather than
        running past the button's edge */
     white-space: normal;
+    text-wrap: balance;
     text-align: center;
     overflow-wrap: anywhere;
   }
@@ -456,6 +463,19 @@
   }
   .target:active {
     transform: scale(0.97);
+  }
+  .who {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  /* (a score can be long: under the name, so the name keeps the width) */
+  .who.noted {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
   }
   .tname {
     font-weight: 700;

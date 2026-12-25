@@ -110,6 +110,13 @@ export function noteScores(lobby: Lobby, m: GameModule, s: GameState, atDeal = f
   }
 }
 
+/** A seat changed hands (`was`: the game just before): the history goes on, under the names it has now. */
+export function renameScores(lobby: Lobby, m: GameModule, was: GameState, s: GameState) {
+  const h = lobby.scores;
+  const now = totalsOf(m, s)?.names;
+  if (h && now?.length === h.names.length && totalsOf(m, was)?.names.join('|') === h.names.join('|')) h.names = now;
+}
+
 /** Add a game that has just finished to tonight's tally (once; a rematch starts a new one). */
 export function tally(lobby: Lobby, m: GameModule, s: GameState, players: LobbySeat[]) {
   if (s.phase !== 'gameOver') {

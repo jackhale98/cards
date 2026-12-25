@@ -162,9 +162,14 @@ export class Bots {
       }, sys.delay);
     const keyOf = (a: Action) => JSON.stringify({ ...a, rt: undefined, at: undefined });
     for (const p of s.players) {
-      if (!p.bot) continue;
-      const a = this.think(module, s, p.seat);
       const plan = this.botPlans.get(p.seat);
+      if (!p.bot) {
+        // (a person has the seat now: what the bot there was about to do isn't done for them)
+        if (plan) clearTimeout(plan.timer);
+        this.botPlans.delete(p.seat);
+        continue;
+      }
+      const a = this.think(module, s, p.seat);
       if (!a) {
         if (plan) clearTimeout(plan.timer);
         this.botPlans.delete(p.seat);

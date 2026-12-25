@@ -1360,8 +1360,8 @@ class App {
     if (this.host) {
       const err = this.host.act(this.cid, a);
       if (err) this.say(err);
-      // (a real-time game's moves aren't sent again: a slap a few seconds late is no slap)
-    } else this.client?.act(a, !!this.view?.state && getGame(this.view.state.game).realtime);
+      // (a real-time game's moves aren't sent again: a slap a few seconds late is no slap. Taking a seat, say, is)
+    } else this.client?.act(a, !a.type.startsWith('__') && !!this.view?.state && getGame(this.view.state.game).realtime);
   }
 
   say(text: string) {

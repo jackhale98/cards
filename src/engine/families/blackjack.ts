@@ -60,6 +60,8 @@ export function blackjackFamily(config: GameConfig): GameModule<BlackjackData> {
   const maxBet = (_s: S) => R.maxBet;
   const dealerCards = (s: S) => ids(zone(s, 'dealer'));
   const inRound = (s: S, seat: number) => (s.data.hands[seat]?.length ?? 0) > 0;
+  /** Too few chips left to bet. */
+  const cleanedOut = (s: S, seat: number) => s.players[seat].chips < minBet(s) && (s.phase === 'roundOver' || !inRound(s, seat));
 
   /** Lay a seat's hands out in its zone: split hands side by side. */
   function relayout(s: S, seat: number) {
@@ -438,6 +440,8 @@ export function blackjackFamily(config: GameConfig): GameModule<BlackjackData> {
       if (s.phase === 'play' && s.turn === seat) return botPlay(s, seat);
       return null;
     },
+
+    finished: cleanedOut,
 
     standings(s) {
       return placesFromScores(s.players.map((p) => p.chips));

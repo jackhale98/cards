@@ -333,6 +333,12 @@ export interface GameModule<D = any> {
   sides?(players: number): number[][];
   /** A tournament's change to the table (new blinds), made by the host between hands only. */
   adjust?(s: GameState<D>, change: TableChange): void;
+  /**
+   * This seat's game is over though the game isn't: knocked out, or all its cards gone in a game
+   * of one deal. (Someone watching may take over a bot's seat, but not one of these.) Without it,
+   * every seat plays to the end.
+   */
+  finished?(s: GameState<D>, seat: number): boolean;
   /** What a tournament table reports (public information only): board results, chips. */
   report?(s: GameState<D>): TableReport;
   /**

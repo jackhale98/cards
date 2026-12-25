@@ -53,6 +53,8 @@ the middle of the table. It needs no accounts or app store, and there's no serve
   host taps **In / Out** to choose who plays; the rest watch, and whoever sat out plays the next game.
   **Split the table** sends a group off to a table of their own (one of their phones hosts it) with
   tonight's scoreboard, ready to deal the same game (or pick another), and **Everyone back** brings them home with their games added to the tally.
+- **Late arrivals:** someone who comes mid-game watches, and with bots in the game can tap **Take over for
+  Ada** to have that bot's cards and score from then on, and any game night points at the end.
 - **Tournaments:** **Run a tournament** on the home screen makes a director of that device (usually a
   laptop). Players join with a six-letter code, sign up, and are moved to their table each round. Formats:
   Swiss, round robin, knockout, **duplicate bridge** as pairs (matchpoints) or teams (IMPs), and

@@ -276,6 +276,10 @@ tally. The winners come first; everyone else is ranked by the family's optional
 `standings(s)` (a place per seat, 0 = first, ties share; `placesFromScores` in
 `src/engine/state.ts` builds it from scores). A family without it ranks everyone else equal.
 
+A game that knocks players out (or lets them finish) before it's over says who has, with
+`finished(s, seat)`: someone who comes mid-game may take over a bot's seat, but not one with
+nothing left to play. A family where every seat plays to the end needs nothing.
+
 ## Tournaments and saved records
 
 Any game with a result can be a tournament table (Swiss, knockout; round robin when two sides meet),

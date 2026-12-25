@@ -1,7 +1,7 @@
 import { buildDeck } from '../../cards';
 import { nextRandom, shuffle } from '../../rng';
 import { hand, ids, log, moveCards, name } from '../../state';
-import { assertRule, type Action, type ActionSpec } from '../../types';
+import { assertRule, type Action, type ActionSpec, type PlayerState } from '../../types';
 import type { Call } from './contracts';
 import { teamOf } from './sides';
 import { callName, callOf, handInfo } from './systems/auction';
@@ -33,11 +33,12 @@ export const practiceTopic = (g: TrickGame, s: S) => (g.bridgeBids && s.players.
 /** Deal the next practice hand: the dealer and the cards to fit the topic, from the game's dice. */
 export function practiceDeal(g: TrickGame, s: S) {
   const d = s.data;
-  const student = Math.max(
-    0,
-    s.players.findIndex((p) => !p.bot),
-  );
+  // (the same person all game, though someone else sits down later: see Host.takeSeat)
+  const learning = (p: PlayerState | undefined) => !!p && !p.bot;
+  const was = d.practice?.student ?? 0;
+  const student = learning(s.players[was]) ? was : Math.max(0, s.players.findIndex(learning));
   d.practice ??= { student, notes: [], undo: [], tally: s.players.map(() => ({ book: 0, graded: 0 })) };
+  d.practice.student = student;
   d.practice.notes = s.players.map(() => null);
   d.practice.undo = s.players.map(() => null);
   const chosen = practiceTopic(g, s);

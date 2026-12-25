@@ -652,6 +652,8 @@ export function pokerFamily(config: GameConfig): GameModule<PokerData> {
       return { type: 'fold' };
     },
 
+    finished: (s, seat) => s.data.bustedAt?.[seat] != null,
+
     standings(s) {
       // players still in by chips, then the knocked-out by how long they lasted
       const out = s.data.bustedAt ?? [];

@@ -30,6 +30,8 @@ export const TAKE_BACK_MS = 1500;
 export const SCREEN_SOUND = '__screenSound';
 /** Anyone at the table can let a bot play for a player who has dropped (`seat`: their game seat) until they're back. */
 export const STAND_IN = '__standIn';
+/** Someone watching (they came after the deal, say) takes over a bot's seat in the game (`seat`: see Host.openSeats). */
+export const TAKE_SEAT = '__takeSeat';
 /**
  * Host handoff: two players hold a sealed backup (one is enough to take over; two in case one has
  * gone too). It's sent when a trick or hand ends, and otherwise at most this often: a game night

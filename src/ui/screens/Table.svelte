@@ -283,7 +283,12 @@
     pot: status.pot,
     onact: (spec: ActionSpec, amount?: number, seat?: number) => run(spec, amount, sel.selected, seat),
     onclear: () => sel.clear(),
-    seatInfo: (seat: number) => ({ name: s.players[seat]?.name ?? '', avatar: lobbySeat(seat)?.avatar, relation: seatRelation(you, seat, n) }),
+    seatInfo: (seat: number) => ({
+      name: s.players[seat]?.name ?? '',
+      avatar: lobbySeat(seat)?.avatar,
+      relation: seatRelation(you, seat, n),
+      note: you >= 0 ? undefined : showChips ? `${s.players[seat]?.chips.toLocaleString()} chips` : status.seats[seat]?.badge,
+    }),
   });
   /** In hand mode only piles you can use right now stay on the phone (e.g. the deck to draw from, a bridge dummy). */
   const usable = (z: (typeof allCenterZones)[number]) => !!zoneAction(z.id) || z.cards.some((c) => selectable?.has(c.id));
@@ -701,7 +706,9 @@
       chips={showChips}
       hint={status.hint}
       react={reacts[you]}
-      away={view.lobby.seats.some((x) => x.id === app.cid) ? 'Sitting this one out — the host can deal you in from the lobby' : 'Watching'}
+      away={view.lobby.seats.some((x) => x.id === app.cid) && !view.actions.length
+        ? 'Sitting this one out — the host can deal you in from the lobby'
+        : 'Watching'}
       {side}
       {handMode}
       recap={recap && !(showBanner && status.banner) ? recap : null}

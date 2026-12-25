@@ -315,6 +315,8 @@ export function palaceFamily(config: GameConfig): GameModule<PalaceData> {
     // (a search bot tried here played worse: playouts of Palace favour picking up the pile)
     bot: quickBot,
 
+    finished: out,
+
     standings(s) {
       // by the order players went out; anyone still holding cards shares the next place
       const d = s.data;
