@@ -115,6 +115,7 @@ src/sw.js              the service worker (opens at once, and offline); vite.con
 tools/                 Python checks with other people's programs: endplay (bridge, double dummy) and
                        PokerKit replay the bots' games (pnpm records); compare_bidding.py, our bidding
                        call by call against EPBot's (BBA); README.md reads the strength report
+wrangler.jsonc         how Cloudflare deploys the site (the relay has its own, in relay/)
 relay/src/index.ts     Worker + Durable Object per table: signalling, fallback relay, takeover, reports
 tests/                 vitest (tests/netHarness.ts: an in-memory network)    e2e/  Playwright
 docs/ADDING_A_GAME.md  how to add a game: read it before touching families or game.json

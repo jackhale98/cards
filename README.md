@@ -188,9 +188,9 @@ tab and join from others. Each tab is its own player.
 
 ### Deploying
 
-Cloudflare Pages builds `main` (`pnpm build` → `dist`) and serves it at
-[lamplight.cards](https://lamplight.cards); every other branch gets its own preview URL. Cache
-headers live in `public/_headers`. GitHub Actions (`.github/workflows/ci.yml`) type-checks, tests
+Cloudflare builds `main` (`pnpm build` → `dist`) and serves it at
+[lamplight.cards](https://lamplight.cards), as `wrangler.jsonc` says; every other branch gets its own
+preview URL. Cache headers live in `public/_headers`. GitHub Actions (`.github/workflows/ci.yml`) type-checks, tests
 and builds every push and pull request.
 The site uses relative paths and hash routing, so it works under any repository name.
 
